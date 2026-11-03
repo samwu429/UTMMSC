@@ -55,7 +55,7 @@ export function measureKeyboardHeight(): number | null {
 /** 键盘显示时测量并保存其高度。 */
 export function rememberKeyboardHeight(): number | null {
   const height = measureKeyboardHeight();
-  if (height === null) return null;
+  if (height === null || height === remembered) return height;
   remembered = height;
   try {
     sessionStorage.setItem(STORAGE_KEY, String(height));
@@ -91,25 +91,100 @@ export function expectsSoftKeyboard(): boolean {
   return window.matchMedia?.('(pointer: coarse)').matches === true;
 }
 
-function textFieldFocused(): boolean {
-  const active = document.activeElement;
-  return active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement;
+/** Input types that never raise the on-screen keyboard. */
+/** 永远不会弹出屏幕键盘的输入框类型。 */
+const KEYLESS_INPUTS = new Set(['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit']);
+
+/** True for an element that raises the on-screen keyboard when focused. */
+/** 聚焦时会弹出屏幕键盘的元素为 true。 */
+export function isTextField(target: EventTarget | null): boolean {
+  if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) return false;
+  if (target instanceof HTMLInputElement) return !KEYLESS_INPUTS.has(target.type);
+  return target instanceof HTMLTextAreaElement || target.isContentEditable;
+}
+
+/** True while an element that raises the on-screen keyboard has focus. */
+/** 会弹出屏幕键盘的元素处于聚焦状态时为 true。 */
+export function textFieldFocused(): boolean {
+  return typeof document !== 'undefined' && isTextField(document.activeElement);
 }
 
 /**
- * Reports the keyboard height, or null when none is showing, whenever the visual viewport resizes. Heights
- * are stored only while a text field has focus, so the shrinking frames of a closing keyboard are never
- * remembered. Returns the unsubscribe function.
- * 每当可视视口尺寸变化时报告键盘高度，没有键盘时为 null。只有文本框聚焦时才保存高度，键盘收起过程中的高度不会被记住。
- * 返回取消订阅的函数。
+ * Delays after a change of the visible area at which it is read again. iOS can send its last viewport event while the
+ * keyboard is still sliding and none once it has stopped, so the final state is read again after the slide has surely
+ * ended; otherwise the screen keeps a stale height or offset until the next touch.
+ * 可见区域变化后再次读取的延迟。iOS 可能在键盘仍在滑动时就发出最后一个视口事件，停下后却不再发出，因此在滑动必然结束之后再读一次最终状态；
+ * 否则界面会一直保持过时的高度或偏移，直到下一次触摸。
+ */
+export const VIEWPORT_SETTLE_MS = [100, 300, 600] as const;
+
+export interface ViewportWatch {
+  /** Reads the visible area now and again as after any change, for a change no event announces (a panel closing). */
+  /** 立即读取可见区域，并像任何变化之后那样再读几次，用于没有事件通知的变化（例如面板收起）。 */
+  poke(): void;
+  stop(): void;
+}
+
+/**
+ * Calls `onChange` whenever the visible area may have changed: the visual viewport resizes or scrolls, a text field
+ * gains or loses focus, poke() runs, and with `pageScroll` the page scrolls; and again at each VIEWPORT_SETTLE_MS
+ * after the latest of these. `settled` is true only for the last of those reads, when any keyboard slide is over.
+ * 每当可见区域可能变化时调用 `onChange`：可视视口尺寸变化或滚动、文本框获得或失去焦点、调用 poke()，以及设置 `pageScroll` 时页面滚动；
+ * 并在其中最近一次之后的每个 VIEWPORT_SETTLE_MS 再调用一次。只有其中最后一次读取（键盘滑动必然已结束）时 `settled` 为 true。
+ */
+export function watchViewport(onChange: (settled: boolean) => void, { pageScroll = false }: { pageScroll?: boolean } = {}): ViewportWatch {
+  if (typeof window === 'undefined') return { poke: () => undefined, stop: () => undefined };
+  const viewport = window.visualViewport ?? null;
+  const last = VIEWPORT_SETTLE_MS.length - 1;
+  let timers: ReturnType<typeof setTimeout>[] = [];
+  const changed = () => {
+    onChange(false);
+    for (const timer of timers) clearTimeout(timer);
+    timers = VIEWPORT_SETTLE_MS.map((ms, index) => setTimeout(() => onChange(index === last), ms));
+  };
+  const focusChanged = (event: Event) => {
+    if (isTextField(event.target)) changed();
+  };
+  viewport?.addEventListener('resize', changed);
+  viewport?.addEventListener('scroll', changed);
+  if (pageScroll) window.addEventListener('scroll', changed, { passive: true });
+  document.addEventListener('focusin', focusChanged);
+  document.addEventListener('focusout', focusChanged);
+  return {
+    poke: changed,
+    stop: () => {
+      for (const timer of timers) clearTimeout(timer);
+      timers = [];
+      viewport?.removeEventListener('resize', changed);
+      viewport?.removeEventListener('scroll', changed);
+      if (pageScroll) window.removeEventListener('scroll', changed);
+      document.removeEventListener('focusin', focusChanged);
+      document.removeEventListener('focusout', focusChanged);
+    },
+  };
+}
+
+/**
+ * Reports the keyboard height, or null when none is showing, whenever the visible area may have changed
+ * (watchViewport). Heights are stored only while a text field has focus, so the shrinking frames of a closing
+ * keyboard are never remembered. Once everything has settled with no text field focused there is no on-screen
+ * keyboard, whatever a stale viewport still says, until a field is focused again. Returns the unsubscribe function.
+ * 每当可见区域可能变化时（watchViewport）报告键盘高度，没有键盘时为 null。只有文本框聚焦时才保存高度，键盘收起过程中的高度不会被记住。
+ * 一切稳定下来而没有文本框聚焦时就没有屏幕键盘，无论过时的视口数值怎么说，直到再次有文本框聚焦。返回取消订阅的函数。
  */
 export function watchKeyboard(onChange: (height: number | null) => void): () => void {
   if (typeof window === 'undefined' || !window.visualViewport) return () => undefined;
-  const viewport = window.visualViewport;
-  const update = () => {
-    onChange(textFieldFocused() ? rememberKeyboardHeight() : measureKeyboardHeight());
+  let gone = false;
+  const update = (settled: boolean) => {
+    if (textFieldFocused()) {
+      gone = false;
+      onChange(rememberKeyboardHeight());
+      return;
+    }
+    if (settled) gone = true;
+    onChange(gone ? null : measureKeyboardHeight());
   };
-  viewport.addEventListener('resize', update);
-  update();
-  return () => viewport.removeEventListener('resize', update);
+  const watch = watchViewport(update);
+  update(false);
+  return watch.stop;
 }

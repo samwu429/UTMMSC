@@ -63,7 +63,9 @@ export function RoomScreen({ roomId }: { roomId: string }) {
   const [everOpen, setEverOpen] = useState(false);
   const [, setMuteExpiry] = useState(0);
 
-  useVisualViewport(rootRef);
+  // A panel opening or closing changes the screen without any viewport event, so the pin reads it again then.
+  // 面板打开或收起会改变界面却没有任何视口事件，因此固定逻辑在此时重新读取。
+  const remeasureViewport = useVisualViewport(rootRef);
 
   const { meta, status, retrying, fatalError, notice, clearNotice, markRead, mutedUntil, clockSkewMs } = room;
   const kind = meta?.kind ?? parseRoomId(roomId)?.kind ?? 'channel';
@@ -206,7 +208,16 @@ export function RoomScreen({ roomId }: { roomId: string }) {
         ) : (
           <>
             <MessageList ref={listRef} room={room} kind={kind} meId={meId} canModerate={canModerate} {...listCallbacks} />
-            <Composer ref={composerRef} roomId={roomId} kind={kind} room={room} disabledNotice={disabledNotice} canMentionAll={canMentionAll} onSent={onSent} />
+            <Composer
+              ref={composerRef}
+              roomId={roomId}
+              kind={kind}
+              room={room}
+              disabledNotice={disabledNotice}
+              canMentionAll={canMentionAll}
+              onSent={onSent}
+              onPanelChange={remeasureViewport}
+            />
           </>
         )}
       </div>
