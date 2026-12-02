@@ -55,6 +55,16 @@ The certificate's SHA-256 fingerprint, for checking a downloaded APK with `apksi
 A new APK is only needed when native parts change: `capacitor.config.ts`, `www/`, `android/` or the Capacitor plugins. In `android/app/build.gradle`, raise `versionCode` by one for every APK you publish (Android refuses an update whose code is lower than the installed one) and set `versionName` to the version members see, such as `1.0.1`. Then build, verify, and replace the file behind the Android download button on the homepage.
 只有原生部分改动时才需要新的 APK：`capacitor.config.ts`、`www/`、`android/` 或 Capacitor 插件。在 `android/app/build.gradle` 中，每发布一个 APK 就把 `versionCode` 加一（版本号低于已安装版本时安卓会拒绝更新），并把 `versionName` 设为成员看到的版本，例如 `1.0.1`。然后构建、校验，并替换首页安卓下载按钮所指向的文件。
 
+Installed apps learn about the new version from `downloads/android/latest.json` in the `utmmsc-files` bucket (served at `/download/android.json`): they show an update banner only when its `versionCode` is higher than their own. Upload the APK first, then this file, never the other way round, so the banner never offers a build the download does not serve yet:
+已安装的应用通过 `utmmsc-files` 存储桶中的 `downloads/android/latest.json`（地址为 `/download/android.json`）得知新版本：只有其中的 `versionCode` 高于自身时才显示更新横幅。先上传 APK，再上传此文件，顺序不可颠倒，这样横幅永远不会提示一个下载链接尚未提供的版本：
+
+```powershell
+cd apps/api
+npx wrangler r2 object put utmmsc-files/downloads/android/UTMMSC.apk --remote --file ..\android\android\app\build\outputs\apk\release\app-release.apk --content-type application/vnd.android.package-archive
+# latest.json: {"versionCode":<versionCode>,"versionName":"<versionName>","size":<bytes of the APK>,"sha256":"<SHA-256 of the APK>"}
+npx wrangler r2 object put utmmsc-files/downloads/android/latest.json --remote --file latest.json --content-type application/json
+```
+
 ## Android push (Firebase) / 开启安卓推送（Firebase）
 
 The app receives chat and event notifications through Firebase Cloud Messaging (FCM), which is free. Until the steps below are done, the APK still builds and runs, only without push: the build prints `google-services.json not found`, and the app's notification settings show 此版本暂不支持通知. Browsers and the home-screen web app use Web Push and do not need Firebase.
@@ -80,8 +90,8 @@ The app receives chat and event notifications through Firebase Cloud Messaging (
    线上 Worker 立即使用该密钥，并从中读取项目 ID。之后删除下载的文件，或只保存在密码管理器中。
 6. Rebuild and republish the APK: raise `versionCode` and `versionName` as described in New version, then run the commands under Build. The build no longer prints `google-services.json not found`. Verify the signature and replace the homepage download. Members have to install the new APK, because earlier ones cannot receive push.
    重新构建并发布 APK：按 New version 一节提高 `versionCode` 和 `versionName`，再执行 Build 一节的命令。构建时不再打印 `google-services.json not found`。校验签名后替换首页的下载文件。成员需要安装新的 APK，因为之前的版本收不到推送。
-7. Check on a phone: install, sign in, open the 通知 page under 我的 / 设置, tap 开启通知 and allow, then tap 发送测试通知. The app goes to the home screen, and three seconds later a notification with the white UTMMSC book icon appears in the shade, because Android only shows pushes there while the app is in the background. Tapping it returns to the 通知 page, which says whether the notice arrived; when it did not, the page lists the system settings to check.
-   在手机上检查：安装并登录，在 我的 / 设置 中打开 通知 页面，点 开启通知 并允许，再点 发送测试通知。应用会退到桌面，三秒后通知栏出现带白色 UTMMSC 书本图标的通知，因为安卓只在应用处于后台时才把推送显示在那里。点开它会回到 通知 页面，页面会说明通知是否到达；没有到达时会列出需要检查的系统设置。
+7. Check on a phone: install, sign in, open the 通知 page under 我的 / 设置, tap 开启通知 and allow, then tap 发送测试通知. The app goes to the home screen, and three seconds later a notification with the white UTMMSC mark appears in the shade, because Android only shows pushes there while the app is in the background. Tapping it returns to the 通知 page, which says whether the notice arrived; when it did not, the page lists the system settings to check.
+   在手机上检查：安装并登录，在 我的 / 设置 中打开 通知 页面，点 开启通知 并允许，再点 发送测试通知。应用会退到桌面，三秒后通知栏出现带白色 UTMMSC 标志的通知，因为安卓只在应用处于后台时才把推送显示在那里。点开它会回到 通知 页面，页面会说明通知是否到达；没有到达时会列出需要检查的系统设置。
 
 FCM needs Google Play services. Phones without them, such as most phones sold for mainland China and Huawei phones since 2019, cannot turn on notifications in the app; their members still see new messages and events when they open it.
 FCM 依赖 Google Play 服务。没有该服务的手机（例如大多数国行手机，以及 2019 年以后的华为手机）无法在应用中开启通知；这些成员打开应用时仍能看到新消息和活动。
@@ -100,8 +110,8 @@ FCM 依赖 Google Play 服务。没有该服务的手机（例如大多数国行
 - 只有 `https://utmmsc.com` 上的页面和打包的离线页能调用原生插件，而且只能在主框架中调用，嵌入的框架不行。`capacitor.config.ts` 中的 `server.url` 只写源，路径放在 `appStartPath`；`server.url` 带路径时，安卓会把插件暴露给所有框架。
 - Cloud backup and device transfer are off, so the login token never leaves the phone.
 - 关闭云备份和换机迁移，登录令牌不会离开手机。
-- With the app in the background or closed, Android shows each push in the notification tray with the white book icon in UTMMSC purple. Tapping it opens the app, and the page receives `pushNotificationActionPerformed` with the push's `url` in `notification.data` and goes there. While the app is open, Android shows nothing and the page receives `pushNotificationReceived` instead, so the chat you are reading never pings.
-- 应用在后台或已关闭时，安卓把每条推送显示在通知栏，图标为 UTMMSC 紫色的白色书本。点击通知会打开应用，网页收到 `pushNotificationActionPerformed`，其 `notification.data` 中带有推送的 `url`，网页随即跳转过去。应用在前台时安卓不显示通知，改由网页收到 `pushNotificationReceived`，因此正在看的聊天不会再响一次。
+- With the app in the background or closed, Android shows each push in the notification tray with the white UTMMSC mark in UTMMSC purple. Tapping it opens the app, and the page receives `pushNotificationActionPerformed` with the push's `url` in `notification.data` and goes there. While the app is open, Android shows nothing and the page receives `pushNotificationReceived` instead, so the chat you are reading never pings.
+- 应用在后台或已关闭时，安卓把每条推送显示在通知栏，图标为 UTMMSC 紫色的白色标志。点击通知会打开应用，网页收到 `pushNotificationActionPerformed`，其 `notification.data` 中带有推送的 `url`，网页随即跳转过去。应用在前台时安卓不显示通知，改由网页收到 `pushNotificationReceived`，因此正在看的聊天不会再响一次。
 - The channels 消息 (urgent, pops up on screen) and 活动 (high) are created on the first launch, and members can change their sound and vibration or turn either off in Android settings → Apps → UTMMSC → Notifications. Android 13 and later ask for permission only when the member turns notifications on, and no push token exists before then.
 - 首次启动时创建 消息（紧急，会在屏幕上弹出）和 活动（高）两个通知渠道，成员可在 安卓设置 → 应用 → UTMMSC → 通知 中分别调整声音、振动或关闭。Android 13 及以上只在成员开启通知时请求权限，此前不会生成推送令牌。
 - Before Android 13, the push permission reads `denied` when the member turned UTMMSC's notifications off in Android settings; the stock plugin always says `granted` there. From 1.2.0, `PushNotifications.openSettings()` opens the app's notification settings, and the 通知 page offers it when notifications or a channel are off.

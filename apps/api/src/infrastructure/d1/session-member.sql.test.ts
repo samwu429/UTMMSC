@@ -68,6 +68,11 @@ describe.skipIf(!sqlite)('findLiveSessionMember', () => {
   });
 
   it('checks the current time by default', async () => {
-    expect((await findLiveSessionMember(d1.db, 'ses_live', 'mem_ann'))?.member?.id).toBe('mem_ann');
+    // Measured against the real clock, so this session's expiry follows it instead of a fixed date that passes.
+    // 以真实时钟为准，因此这条会话的过期时间随时钟而定，而不是一个终会过去的固定日期。
+    const inAnHour = new Date(Date.now() + 3600_000).toISOString();
+    d1.rows('INSERT INTO sessions (id, member_id, expires_at, created_at, revoked_at) VALUES (?, ?, ?, ?, NULL)', 'ses_now', 'mem_ann', inAnHour, EARLIER);
+    expect((await findLiveSessionMember(d1.db, 'ses_now', 'mem_ann'))?.member?.id).toBe('mem_ann');
+    expect((await findLiveSessionMember(d1.db, 'ses_expired', 'mem_ann'))?.member ?? null).toBeNull();
   });
 });

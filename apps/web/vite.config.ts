@@ -48,7 +48,9 @@ export default defineConfig({
         icons: [
           { src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png' },
           { src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png' },
-          { src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+          // Launchers crop a maskable icon to a circle as small as 80% of it, so its mark is smaller to keep the tip in.
+          // 启动器会把可遮罩图标裁成最小只有其 80% 的圆形，因此其中的标志更小，尖端才不会被裁掉。
+          { src: 'icons/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
       },
       workbox: {

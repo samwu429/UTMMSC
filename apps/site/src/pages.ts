@@ -26,13 +26,13 @@ function page({ title, head = '', body }: { title: string; head?: string; body: 
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#3C165F">
 <title>${title}</title>
-${head}<link rel="icon" href="/UTMMSC/brand/icon.svg">
+${head}<link rel="icon" href="/UTMMSC/brand/icon.svg?v=7365c087">
 <style>${STYLE}</style>
 </head>
 <body>
 <main>
   <div class="sheet">
-    <img src="/UTMMSC/brand/logo-horizontal.svg" alt="UTMMSC · Mandarin Scholars Coalition">
+    <img src="/UTMMSC/brand/logo-horizontal.svg?v=60876e16" alt="UTMMSC · Mandarin Scholars Coalition">
     <div class="gold"></div>
     <div class="rule"></div>
 ${body}

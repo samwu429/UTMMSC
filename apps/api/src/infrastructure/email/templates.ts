@@ -2,7 +2,9 @@ import type { MailMessage } from './brevo';
 
 const SITE = 'https://utmmsc.com/UTMMSC/';
 const SITE_LABEL = 'utmmsc.com/UTMMSC';
-const LOGO = `${SITE}brand/logo-horizontal.png`;
+// The hash makes mail clients and their image proxies fetch the new logo instead of a cached old one.
+// 哈希值让邮件客户端及其图片代理获取新标志，而不是沿用缓存中的旧标志。
+const LOGO = `${SITE}brand/logo-horizontal.png?v=7fbdc3f5`;
 const ORG_ZH = '多伦多大学密西沙加校区国语学者联盟';
 const ORG_EN = 'University of Toronto Mississauga Mandarin Scholars Coalition';
 
