@@ -12,6 +12,10 @@
     <meta name="apple-mobile-web-app-title" content="UTMMSC" />
     <link rel="apple-touch-icon" href="/UTMMSC/icons/apple-touch-icon.png?v=fa3f05ac" />
     <link rel="icon" type="image/png" href="/UTMMSC/icons/icon-192.png?v=70da6ed1" />
+    <!-- The name in the opening animation downloads alongside the app code, so a first launch on a slow network still has it when it rises. -->
+    <!-- 开屏动画中的名称与应用代码同时下载，因此即使在慢速网络上首次打开，名称升起时也已经就绪。 -->
+    <link rel="preload" as="image" href="/UTMMSC/brand/wordmark.svg" />
+    <link rel="preload" as="image" href="/UTMMSC/brand/wordmark-subtitle.svg" />
     <title>UTMMSC 成员网络</title>
   </head>
   <body>

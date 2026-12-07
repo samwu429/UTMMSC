@@ -208,241 +208,281 @@ textarea {
 }
 
 /*
- * The opening animation (SplashScreen.tsx), about 1.1 s: a lavender circle pops onto the cream page, the logo's two
- * curves swoosh into it and give a little wave, pastel confetti bursts around it, and UTMMSC hops in letter by letter.
- * Only transform and opacity move, so it stays smooth on slow phones. Every element ends in its rest state.
- * 开屏动画（SplashScreen.tsx），约 1.1 秒：淡紫色圆形弹到米白底色上，标志的两道弧线依次划入并轻轻挥一下手，粉彩彩点在四周迸开，
- * UTMMSC 逐个字母跳出。只动 transform 和 opacity，慢手机上也流畅。每个元素最后都停在静止状态。
+ * The opening animation (SplashScreen.tsx): the mark hops onto its name, at rest by about 0.87 s. It starts where the
+ * Android native splash leaves it (same paper, centred, 120 px wide), crouches, hops up while shrinking to its size in
+ * the lockup, and lands: it squashes and springs back, the name takes the bump, the thin top curve flicks once like a
+ * wing, and the gold rule opens under it. The last frame is the official lockup on plain paper.
+ * Only transform and opacity move. No keyframe uses var(); positions are a share of each element's own box. Every
+ * animation ends on the element's own style and fills backwards only, so a finished one drops its layer and stays crisp.
+ * 开屏动画（SplashScreen.tsx）：标志跳到自己的名字上，约 0.87 秒后静止。它从安卓原生启动画面留下的样子开始（同样的纸色、居中、120 像素宽），
+ * 先蹲一下，跳起来的同时缩小到标志组合中的尺寸，然后落地：被压扁再弹回，名字被轻轻压了一下，上方细弧像翅膀一样扬一下，金色细线在下面展开。
+ * 最后一帧就是纸色背景上的正式标志组合。
+ * 只动 transform 和 opacity。关键帧里不用 var()；位置都按元素自身尺寸的比例计。每个动画都结束在元素本身的样式上，并且只向前填充，
+ * 结束后图层随即撤掉，画面保持清晰。
  */
 .splash {
-  background: #fbf7f1;
+  /* 1u is one unit of the 376.51-wide official lockup. On phones 356 to 600 px wide the lockup is a fixed 256 px, so the
+     mark's start scale in splash-grow makes it exactly as wide as the native splash icon (120 dp). */
+  /* 1u 是宽 376.51 的正式标志组合中的一个单位。宽 356 到 600 像素的手机上标志组合固定为 256 像素，
+     因此 splash-grow 中标志的起始缩放正好让它和原生启动图标一样宽（120 dp）。 */
+  --splash-w: max(min(256px, 72vw), min(42vmin, 400px));
+  --splash-u: calc(var(--splash-w) / 376.51);
+  background: #f7f4ee;
 }
 
-.splash-stage {
-  --stage: min(52vw, 240px);
-  position: relative;
-  width: var(--stage);
-  height: var(--stage);
-}
-
-.splash-glow {
+/* The lockup is centred, 12u above the middle. */
+/* 标志组合居中，比正中略高 12u。 */
+.splash-lockup {
   position: absolute;
-  inset: -40%;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, rgba(201, 182, 242, 0.55), rgba(201, 182, 242, 0) 70%);
-  opacity: 0;
-  animation: splash-fade 600ms ease-out 80ms forwards;
+  left: 50%;
+  top: calc(50% - 127.83 * var(--splash-u));
+  width: var(--splash-w);
+  margin-left: calc(var(--splash-w) / -2);
 }
 
-.splash-shadow {
-  position: absolute;
-  left: 20%;
-  right: 20%;
-  top: 91%;
-  height: 10%;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, rgba(93, 56, 138, 0.18), rgba(93, 56, 138, 0));
-  transform: scale(0);
-  animation: splash-shadow 560ms cubic-bezier(0.2, 0.9, 0.25, 1) forwards;
-}
-
-.splash-badge {
-  position: absolute;
-  inset: 6%;
-  border-radius: 50%;
-  background: #eee7fb;
-  transform: scale(0);
-  animation: splash-pop 560ms cubic-bezier(0.2, 0.9, 0.25, 1) forwards;
-}
-
+/* The mark, 1.3 times its share of the lockup: hop moves it, grow sizes it, body squashes it. */
+/* 标志是它在标志组合中比例的 1.3 倍：hop 负责移动，grow 负责缩放，body 负责压扁拉伸。 */
 .splash-hop {
+  position: relative;
+  margin: 0 auto;
+  width: calc(114.14 * var(--splash-u));
+  height: calc(115.38 * var(--splash-u));
+  animation: splash-hop 519ms linear backwards;
+}
+
+.splash-grow {
   position: absolute;
   inset: 0;
-  transform-origin: 32% 78%;
-  animation: splash-wave 480ms ease-in-out 640ms both;
+  animation: splash-grow 383ms linear backwards;
 }
 
-/* The mark is centred on its weight, a little up and left of its box, so its long tip stays inside the circle. */
-/* 标志按其视觉重心居中，比外框略偏左上，较长的尖端因此留在圆内。 */
+/* Squashes from its base, where the tip touches down, so the tip stays planted. */
+/* 以底部为原点压扁，也就是尖端着地的位置，所以尖端不会滑动。 */
+.splash-body {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 100%;
+  animation: splash-body 775ms linear backwards;
+}
+
 .splash-mark {
   position: absolute;
-  left: 21.3%;
-  top: 21.3%;
-  width: 52.3%;
-  height: 52.8%;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   overflow: visible;
 }
 
-.splash-mark path {
-  opacity: 0;
-  transform-box: fill-box;
-  transform-origin: 0% 100%;
-  animation: splash-sweep 520ms cubic-bezier(0.25, 1.4, 0.4, 1) var(--delay) forwards;
+/* The thin upper curve is its own svg so WebKit can move it on the compositor; it turns about its root. */
+/* 上方细弧是单独的 svg，WebKit 才能在合成层上移动它；它绕自己的根部转动。 */
+.splash-wing {
+  transform-origin: 18.06% 6.6%;
+  animation: splash-wing 871ms linear backwards;
 }
 
-.splash-bit {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: var(--size);
-  height: var(--size);
-  margin: calc(var(--size) / -2);
-  color: var(--color);
-  transform: scale(0);
-  animation: splash-burst 620ms cubic-bezier(0.2, 0.9, 0.3, 1.2) var(--delay) forwards;
+/* The name dips when the mark lands on it (519 ms) and springs back. */
+/* 标志落地（519 毫秒）时名字被压下一点，再弹回来。 */
+.splash-name {
+  margin-top: calc(26 * var(--splash-u));
+  animation: splash-thud 150ms linear 519ms backwards;
 }
 
-.splash-bit.is-dot {
-  border-radius: 50%;
-  background: var(--color);
-}
-
-.splash-bit svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-  animation: splash-twinkle 700ms ease-in-out var(--delay) both;
+/* UTMMSC rises from behind its own baseline while the mark is in the air, and is still before it lands. */
+/* UTMMSC 在标志腾空时从自己的基线后面升起，并在标志落地前停稳。 */
+.splash-word-mask {
+  overflow: hidden;
+  animation: splash-fade 70ms linear 252ms backwards;
 }
 
 .splash-word {
-  margin-top: 22px;
-  display: flex;
-  gap: 0.06em;
-  font-family: ui-rounded, 'SF Pro Rounded', 'Arial Rounded MT Bold', system-ui, sans-serif;
-  font-size: clamp(22px, 6.4vw, 30px);
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  color: #3c165f;
+  display: block;
+  width: 100%;
+  height: calc(50.7 * var(--splash-u));
+  animation: splash-rise 380ms cubic-bezier(0.19, 1, 0.22, 1) 252ms backwards;
 }
 
-.splash-word span {
-  display: inline-block;
-  opacity: 0;
-  animation: splash-letter 420ms cubic-bezier(0.25, 1.5, 0.45, 1) var(--delay) forwards;
+/* The gold rule opens from the centre on contact, on a soft spring; browsers without linear() use the curve before it. */
+/* 金色细线在落地时从中间展开，带一点弹性；不支持 linear() 的浏览器使用前面的曲线。 */
+.splash-rule {
+  height: calc(3 * var(--splash-u));
+  margin-top: calc(11.94 * var(--splash-u));
+  background: #ffd23f;
+  animation: splash-rule 330ms cubic-bezier(0.16, 1, 0.3, 1) 519ms backwards;
+  animation-timing-function: linear(0, 0.2608, 0.4657, 0.6236, 0.743, 0.8315, 0.8955, 0.9408, 0.9718, 0.9922, 1.0049, 1.0122, 1.0158, 1.0169, 1.0164, 1.015, 1.0132, 1.0113, 1.0094, 1.0076, 1.006, 1.0047, 1.0036, 1.0027, 1);
 }
 
 .splash-sub {
-  margin-top: 6px;
-  font-size: clamp(12px, 3.4vw, 14px);
-  letter-spacing: 0.32em;
-  color: #8b7aa8;
-  opacity: 0;
-  animation: splash-rise 420ms ease-out 760ms forwards;
+  display: block;
+  width: 100%;
+  height: calc(12.8 * var(--splash-u));
+  margin-top: calc(11.84 * var(--splash-u));
+  animation: splash-sub 280ms cubic-bezier(0.16, 1, 0.3, 1) 585ms backwards;
 }
 
-@keyframes splash-fade {
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes splash-pop {
+/* Crouch until 172 ms, rise (ease-out quad) to the apex at 383 ms, fall with the same gravity, land at 519 ms. */
+/* 蹲到 172 毫秒，上升（二次缓出）到 383 毫秒的最高点，以同样的重力下落，519 毫秒落地。 */
+@keyframes splash-hop {
   0% {
-    transform: scale(0);
+    transform: translateY(60.79%);
   }
-  55% {
-    transform: scale(1.1, 0.9);
+  33.141% {
+    transform: translateY(60.79%);
+    animation-timing-function: cubic-bezier(0.333, 0.667, 0.667, 1);
   }
-  75% {
-    transform: scale(0.96, 1.04);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-
-@keyframes splash-shadow {
-  0% {
-    transform: scale(0);
-  }
-  55% {
-    transform: scale(1.18, 0.8);
-  }
-  75% {
-    transform: scale(0.95, 1.05);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-
-@keyframes splash-sweep {
-  0% {
-    opacity: 0;
-    transform: translate(-18%, 22%) rotate(-28deg) scale(0.4);
-  }
-  30% {
-    opacity: 1;
-  }
-  100% {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-@keyframes splash-wave {
-  0% {
-    transform: none;
-  }
-  30% {
-    transform: rotate(-7deg) scale(1.05, 0.95);
-  }
-  60% {
-    transform: rotate(5deg) scale(0.98, 1.02);
-  }
-  85% {
-    transform: rotate(-1.5deg);
+  73.796% {
+    transform: translateY(-43.34%);
+    animation-timing-function: cubic-bezier(0.333, 0, 0.667, 0.333);
   }
   100% {
     transform: none;
   }
 }
 
-@keyframes splash-burst {
+/* From the native splash size to the lockup size, mostly done before the apex so the top of the hop reads as a jump. */
+/* 从原生启动图标的尺寸缩到标志组合中的尺寸，在最高点之前基本完成，跳跃的顶点才像是跳起而不是镜头拉远。 */
+@keyframes splash-grow {
   0% {
-    transform: translate(0, 0) scale(0);
+    transform: scale(1.5463);
   }
-  60% {
-    transform: translate(calc(var(--x) * var(--stage)), calc(var(--y) * var(--stage))) scale(1.15);
+  44.909% {
+    transform: scale(1.5463);
+    animation-timing-function: cubic-bezier(0.2, 0.8, 0.3, 1);
   }
   100% {
-    transform: translate(calc(var(--x) * var(--stage) * 1.06), calc(var(--y) * var(--stage) * 1.06 - 5px)) scale(1);
+    transform: none;
   }
 }
 
-@keyframes splash-twinkle {
+/* Crouch, stretch on take-off, a slight stretch before impact, then one damped spring after the landing. */
+/* 下蹲，起跳时拉长，落地前略微拉长，落地后一次带阻尼的回弹。 */
+@keyframes splash-body {
   0% {
-    transform: rotate(-45deg) scale(0.6);
+    transform: rotate(0deg) scale(1, 1);
+    animation-timing-function: cubic-bezier(0.45, 0, 0.35, 1);
   }
-  50% {
-    transform: rotate(0) scale(1.15);
+  19.355% {
+    transform: rotate(-1.2deg) scale(1.045, 0.93);
+  }
+  20.645% {
+    transform: rotate(-1.2deg) scale(1.045, 0.93);
+    animation-timing-function: cubic-bezier(0.4, 0.2, 0.4, 1);
+  }
+  32.516% {
+    transform: rotate(0.6deg) scale(0.9617, 1.045);
+    animation-timing-function: cubic-bezier(0.4, 0, 0.4, 1);
+  }
+  45.548% {
+    transform: rotate(0deg) scale(1, 1);
+    animation-timing-function: cubic-bezier(0.55, 0, 0.85, 0.45);
+  }
+  66.968% {
+    transform: rotate(0deg) scale(0.9796, 1.024);
+    animation-timing-function: cubic-bezier(0.61, 1, 0.88, 1);
+  }
+  71.871% {
+    transform: rotate(1.56deg) scale(1.0663, 0.922);
+    animation-timing-function: cubic-bezier(0.37, 0, 0.63, 1);
+  }
+  81.548% {
+    transform: rotate(-0.47deg) scale(0.9801, 1.0234);
+    animation-timing-function: cubic-bezier(0.37, 0, 0.63, 1);
+  }
+  91.226% {
+    transform: rotate(0.14deg) scale(1.006, 0.993);
+    animation-timing-function: cubic-bezier(0.37, 0, 0.63, 1);
   }
   100% {
-    transform: rotate(15deg) scale(1);
+    transform: none;
   }
 }
 
-@keyframes splash-letter {
+/* Lifts a little in the crouch, folds back in flight, flicks up once after the landing, with a small echo. */
+/* 下蹲时略微抬起，腾空时收回，落地后扬起一次，再轻轻回响一下。 */
+@keyframes splash-wing {
   0% {
-    opacity: 0;
-    transform: translateY(14px) scale(0.6);
+    transform: rotate(0deg);
+    animation-timing-function: cubic-bezier(0.45, 0, 0.35, 1);
   }
-  60% {
-    opacity: 1;
-    transform: translateY(-4px) scale(1.06);
+  17.222% {
+    transform: rotate(-4deg);
+  }
+  19.747% {
+    transform: rotate(-4deg);
+    animation-timing-function: cubic-bezier(0.3, 0, 0.2, 1);
+  }
+  30.08% {
+    transform: rotate(0deg);
+  }
+  61.424% {
+    transform: rotate(0deg);
+    animation-timing-function: cubic-bezier(0.15, 0.75, 0.3, 1);
+  }
+  69.69% {
+    transform: rotate(-9deg);
+    animation-timing-function: cubic-bezier(0.45, 0, 0.75, 0.5);
+  }
+  87.83% {
+    transform: rotate(0deg);
+    animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1);
+  }
+  93.111% {
+    transform: rotate(-1deg);
+    animation-timing-function: cubic-bezier(0.37, 0, 0.63, 1);
   }
   100% {
-    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 4u of the name's 90.28u height. */
+/* 名称高 90.28u，下压其中的 4u。 */
+@keyframes splash-thud {
+  0% {
+    transform: none;
+    animation-timing-function: cubic-bezier(0.2, 0.7, 0.3, 1);
+  }
+  26.667% {
+    transform: translateY(4.43%);
+    animation-timing-function: cubic-bezier(0.45, 0, 0.35, 1);
+  }
+  100% {
     transform: none;
   }
 }
 
 @keyframes splash-rise {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
+  0% {
+    transform: translateY(100%);
   }
-  to {
+  100% {
+    transform: none;
+  }
+}
+
+@keyframes splash-fade {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes splash-rule {
+  0% {
+    transform: scaleX(0);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+@keyframes splash-sub {
+  0% {
+    opacity: 0;
+    transform: translateY(36%);
+  }
+  100% {
     opacity: 1;
     transform: none;
   }

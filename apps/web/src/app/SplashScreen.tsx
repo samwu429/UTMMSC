@@ -1,46 +1,31 @@
-import { useCallback, useEffect, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { consumeUpdateReload, pageSessionStorage, type FlagStorage } from './pwa';
 
 type Phase = 'play' | 'leave' | 'done';
 
 /**
- * How long the opening animation shows before the app comes through. Its last letter lands at about 1.1 s (the
+ * How long the opening animation shows before the app comes through. Everything is at rest by about 0.87 s (the
  * timings are in styles.css); nothing here waits for the network, so a launch is never held longer than this.
- * 开屏动画显示多久之后进入应用。最后一个字母约在 1.1 秒时落定（时间见 styles.css）；这里不等待任何网络请求，所以启动从不会被拖得比这更久。
+ * 开屏动画显示多久之后进入应用。所有元素约在 0.87 秒时静止（时间见 styles.css）；这里不等待任何网络请求，所以启动从不会被拖得比这更久。
  */
-export const SPLASH_MS = 1150;
+export const SPLASH_MS = 1000;
 /** The fade lasts 200 ms; past this the splash is removed even without transitionend. */
 /** 淡出持续 200 毫秒；超过这个时间，即使没有 transitionend 也会移除开屏。 */
 const LEAVE_FALLBACK_MS = 400;
 
-/** The logo's mark: the lower and the upper curve, drawn in this order. */
-/** 标志图形：下方和上方两道弧线，按此顺序画出。 */
-const MARK_PATHS = [
-  {
-    delay: '150ms',
-    d: 'M0 33.84L0 108.67C0 108.67 19.65 96.18 54.59 93.81C73.16 92.55 92.21 96.61 108.74 105.28C116.98 109.61 125.5 115.43 131.98 122.18C147.64 138.51 155 156.67 155 156.67C155 156.67 151.64 109.09 124.65 78.84C105.31 57.18 75.3 40.83 42.98 35.51C16.65 31.18 0 33.84 0 33.84Z',
-  },
-  { delay: '250ms', d: 'M28 0L28 20.67C28 20.67 67.81 22.01 99.81 42.01C139.81 67.01 147.67 98 147.67 98C147.67 98 143.52 61.67 111.98 31.84C78.31 0.01 28 0 28 0Z' },
-];
+/** The logo's mark: the lower curve is its body, the thin upper curve the wing that flicks after the landing. */
+/** 标志图形：下方弧线是身体，上方细弧是落地后扬起的翅膀。 */
+const MARK_LOWER =
+  'M0 33.84L0 108.67C0 108.67 19.65 96.18 54.59 93.81C73.16 92.55 92.21 96.61 108.74 105.28C116.98 109.61 125.5 115.43 131.98 122.18C147.64 138.51 155 156.67 155 156.67C155 156.67 151.64 109.09 124.65 78.84C105.31 57.18 75.3 40.83 42.98 35.51C16.65 31.18 0 33.84 0 33.84Z';
+const MARK_UPPER = 'M28 0L28 20.67C28 20.67 67.81 22.01 99.81 42.01C139.81 67.01 147.67 98 147.67 98C147.67 98 143.52 61.67 111.98 31.84C78.31 0.01 28 0 28 0Z';
+const MARK_VIEWBOX = '0 0 155 156.67';
 
 /**
- * The confetti around the circle: soft mint, butter, sky, peach and lilac, so it reads as neither pink nor blue.
- * x and y are where each piece lands, as a share of the stage from its centre.
- * 圆形四周的彩点：柔和的薄荷绿、奶油黄、天蓝、蜜桃和淡紫，看上去既不偏粉也不偏蓝。x 和 y 是每片的落点，以舞台中心为原点、按舞台尺寸的比例计。
+ * The name under the mark, cut from the official lockup (brand/logo.svg) into its own files so it can rise on its own.
+ * 标志下方的名称，从正式标志组合（brand/logo.svg）中拆成单独的文件，以便单独升起。
  */
-const BITS = [
-  { kind: 'dot', color: '#A8E6CF', size: 18, x: -0.58, y: -0.42, delay: 430 },
-  { kind: 'dot', color: '#FFD98A', size: 13, x: 0.55, y: -0.5, delay: 470 },
-  { kind: 'dot', color: '#A7D3F5', size: 15, x: 0.62, y: 0.18, delay: 450 },
-  { kind: 'dot', color: '#FFC1A1', size: 11, x: -0.62, y: 0.25, delay: 500 },
-  { kind: 'dot', color: '#C9B6F2', size: 10, x: -0.12, y: -0.66, delay: 520 },
-  { kind: 'dot', color: '#A8E6CF', size: 9, x: 0.25, y: 0.62, delay: 540 },
-  { kind: 'spark', color: '#F7C948', size: 23, x: -0.53, y: -0.06, delay: 560 },
-  { kind: 'spark', color: '#8FD3C1', size: 18, x: 0.49, y: -0.27, delay: 610 },
-] as const;
-
-const SPARK = 'M12 0C13 7 17 11 24 12C17 13 13 17 12 24C11 17 7 13 0 12C7 11 11 7 12 0Z';
-const WORD = 'UTMMSC';
+const WORDMARK = `${import.meta.env.BASE_URL}brand/wordmark.svg`;
+const SUBTITLE = `${import.meta.env.BASE_URL}brand/wordmark-subtitle.svg`;
 
 /**
  * Whether a launch skips the opening animation: the reload that follows an update (the member just saw the app), or
@@ -65,10 +50,6 @@ let skipDecision: boolean | null = null;
 function skipSplash(): boolean {
   skipDecision ??= splashSkipped(pageSessionStorage(), () => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   return skipDecision;
-}
-
-function vars(values: Record<string, string | number>): CSSProperties {
-  return values as CSSProperties;
 }
 
 /**
@@ -103,46 +84,34 @@ export function SplashScreen() {
 
   return (
     <div
-      className={`splash fixed inset-0 z-[80] flex select-none flex-col items-center justify-center overflow-hidden transition-opacity duration-200 ${phase === 'leave' ? 'pointer-events-none opacity-0' : 'opacity-100'}`}
+      className={`splash fixed inset-0 z-[80] select-none overflow-hidden transition-opacity duration-200 ${phase === 'leave' ? 'pointer-events-none opacity-0' : 'opacity-100'}`}
       aria-hidden
       onPointerDown={leave}
       onTransitionEnd={(event) => {
         if (phase === 'leave' && event.target === event.currentTarget) setPhase('done');
       }}
     >
-      <div className="splash-stage">
-        <div className="splash-glow" />
-        <div className="splash-shadow" />
-        <div className="splash-badge" />
+      <div className="splash-lockup">
         <div className="splash-hop">
-          <svg className="splash-mark" viewBox="0 0 155 156.67">
-            {MARK_PATHS.map((path) => (
-              <path key={path.delay} fill="#5D388A" d={path.d} style={vars({ '--delay': path.delay })} />
-            ))}
-          </svg>
-        </div>
-        {BITS.map((bit) => (
-          <i
-            key={`${bit.x},${bit.y}`}
-            className={`splash-bit ${bit.kind === 'dot' ? 'is-dot' : ''}`}
-            style={vars({ '--color': bit.color, '--size': `${bit.size}px`, '--x': bit.x, '--y': bit.y, '--delay': `${bit.delay}ms` })}
-          >
-            {bit.kind === 'spark' ? (
-              <svg viewBox="0 0 24 24">
-                <path fill="currentColor" d={SPARK} />
+          <div className="splash-grow">
+            <div className="splash-body">
+              <svg className="splash-mark" viewBox={MARK_VIEWBOX}>
+                <path fill="#5D388A" d={MARK_LOWER} />
               </svg>
-            ) : null}
-          </i>
-        ))}
+              <svg className="splash-mark splash-wing" viewBox={MARK_VIEWBOX}>
+                <path fill="#5D388A" d={MARK_UPPER} />
+              </svg>
+            </div>
+          </div>
+        </div>
+        <div className="splash-name">
+          <div className="splash-word-mask">
+            <img className="splash-word" src={WORDMARK} alt="" draggable={false} />
+          </div>
+          <div className="splash-rule" />
+          <img className="splash-sub" src={SUBTITLE} alt="" draggable={false} />
+        </div>
       </div>
-      <div className="splash-word">
-        {[...WORD].map((letter, index) => (
-          <span key={index} style={vars({ '--delay': `${470 + index * 40}ms` })}>
-            {letter}
-          </span>
-        ))}
-      </div>
-      <div className="splash-sub">国语学者联盟</div>
     </div>
   );
 }

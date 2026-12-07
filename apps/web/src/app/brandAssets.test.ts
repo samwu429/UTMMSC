@@ -67,6 +67,18 @@ describe('brand assets', () => {
     expect(existsSync(new URL('public/splash/open.mp4', WEB))).toBe(false);
   });
 
+  it("cuts the opening animation's name from the official lockup without changing a curve, and preloads it", () => {
+    const logo = text(new URL('public/brand/logo.svg', WEB));
+    const splash = text(new URL('src/app/SplashScreen.tsx', WEB));
+    for (const file of ['wordmark.svg', 'wordmark-subtitle.svg']) {
+      const path = text(new URL(`public/brand/${file}`, WEB)).match(/ d="([^"]+)"/)?.[1] ?? '';
+      expect(path.length, file).toBeGreaterThan(1000);
+      expect(logo.includes(` d="${path}"`), file).toBe(true);
+      expect(splash).toContain(`brand/${file}`);
+      expect(text(new URL('index.html', WEB))).toContain(`<link rel="preload" as="image" href="/UTMMSC/brand/${file}" />`);
+    }
+  });
+
   it('gives launchers a maskable icon of its own, with the mark small enough for a circular crop', () => {
     const config = text(new URL('vite.config.ts', WEB));
     expect(config).toMatch(/src: 'icons\/icon-maskable-512\.png', sizes: '512x512', type: 'image\/png', purpose: 'maskable'/);
