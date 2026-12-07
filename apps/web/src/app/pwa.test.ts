@@ -277,7 +277,7 @@ describe('createAppUpdater', () => {
     expect(early.messages).toEqual([SKIP]);
   });
 
-  it('applies a build that was already waiting at launch at once, reloading under the film, flagged so it is skipped', async () => {
+  it('applies a build that was already waiting at launch at once, reloading under the animation, flagged so it is skipped', async () => {
     const { container, registration, storage, updater, reload } = setup();
     const waiting = new FakeWorker('installed');
     registration.waiting = waiting;
@@ -312,7 +312,7 @@ describe('createAppUpdater', () => {
     expect(waiting.messages).toEqual([SKIP]);
   });
 
-  it('reloads after a takeover only once the app has been out of sight a while, flagged so the film is skipped', async () => {
+  it('reloads after a takeover only once the app has been out of sight a while, flagged so the animation is skipped', async () => {
     const { container, doc, storage, updater, reload } = setup();
     await updater.start();
     container.takeOver();

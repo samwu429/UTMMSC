@@ -7,15 +7,15 @@ export const IMMUTABLE = 'public, max-age=31536000, immutable';
 export const REVALIDATE = 'no-cache';
 
 /**
- * Static files with stable names (avatars, brand, icons, the splash film). A day keeps launches before the service
+ * Static files with stable names (avatars, brand, icons, channel icons). A day keeps launches before the service
  * worker takes over off the network, and still lets a file replaced in place reach everyone within a day.
- * 名称固定的静态文件（头像、品牌、图标、开屏影片）。缓存一天，Service Worker 接管之前的启动也不必联网；文件被原地替换时，一天之内也能到达所有人。
+ * 名称固定的静态文件（头像、品牌、图标、频道图标）。缓存一天，Service Worker 接管之前的启动也不必联网；文件被原地替换时，一天之内也能到达所有人。
  */
 export const STATIC_DAY = 'public, max-age=86400';
 
 const MEMBER = '/UTMMSC/';
 const BUILD_ENTRY_FILES = new Set(['index.html', 'sw.js', 'push-sw.js', 'manifest.webmanifest', 'registerSW.js']);
-const STATIC_DIRS = ['avatars/', 'brand/', 'icons/', 'splash/', 'channel-icons/'];
+const STATIC_DIRS = ['avatars/', 'brand/', 'icons/', 'channel-icons/'];
 const WORKBOX_RUNTIME = /^workbox-[0-9a-f]{8}\.js$/;
 
 /**

@@ -2,10 +2,10 @@ import { markUpdateReload, pageSessionStorage, type FlagStorage } from './pwa';
 
 /**
  * Pages load as separate chunks. After a deploy the old chunks are gone from the server, so a page that has been
- * open since before it can fail to load the next screen. Reloading picks up the new build; the opening film is
+ * open since before it can fail to load the next screen. Reloading picks up the new build; the opening animation is
  * skipped, as after any update.
  * 页面按分块加载。部署之后旧分块就从服务器上消失了，部署之前就打开的页面可能加载不出下一个界面。重新加载即可拿到新版本；
- * 与其他更新一样，不再播放开屏影片。
+ * 与其他更新一样，不再播放开屏动画。
  */
 
 /** When the last such reload happened; a second failure within the guard window is a real error, not a stale page. */

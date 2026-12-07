@@ -69,8 +69,8 @@ export const AdminRoutes = page(() => import('../features/admin/AdminRoutes'), (
  */
 export const IDLE_PRELOADS: ReadonlyArray<() => Promise<unknown>> = [loadRoom, loadMoments, loadTimetable, loadDiscover, loadSettings, loadMiniapps];
 
-/** How long after the page has loaded preloading starts, so it stays clear of the opening film and the first requests. */
-/** 页面加载完成后多久开始预加载，以避开开屏影片和首批请求。 */
+/** How long after the page has loaded preloading starts, so it stays clear of the opening animation and the first requests. */
+/** 页面加载完成后多久开始预加载，以避开开屏动画和首批请求。 */
 export const IDLE_PRELOAD_DELAY_MS = 1500;
 
 interface IdleHost {

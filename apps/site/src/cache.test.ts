@@ -16,7 +16,6 @@ describe('memberCacheControl', () => {
 
   it('keeps stable-named static files for a day', () => {
     expect(memberCacheControl('/UTMMSC/avatars/man-cool-gold-128.webp')).toBe(STATIC_DAY);
-    expect(memberCacheControl('/UTMMSC/splash/open.mp4')).toBe(STATIC_DAY);
     expect(memberCacheControl('/UTMMSC/brand/logo.svg')).toBe(STATIC_DAY);
     expect(memberCacheControl('/UTMMSC/icons/icon-192.png')).toBe(STATIC_DAY);
     expect(memberCacheControl('/UTMMSC/channel-icons/megaphone.svg')).toBe(STATIC_DAY);

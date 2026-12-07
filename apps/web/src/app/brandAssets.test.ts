@@ -59,6 +59,14 @@ describe('brand assets', () => {
     }
   });
 
+  it('draws the same two curves in the opening animation', () => {
+    const splash = text(new URL('src/app/SplashScreen.tsx', WEB));
+    const [lower, upper] = MARK.split('ZM').map((part, index) => (index === 0 ? `${part}Z` : `M${part}`));
+    expect(splash).toContain(lower);
+    expect(splash).toContain(upper);
+    expect(existsSync(new URL('public/splash/open.mp4', WEB))).toBe(false);
+  });
+
   it('gives launchers a maskable icon of its own, with the mark small enough for a circular crop', () => {
     const config = text(new URL('vite.config.ts', WEB));
     expect(config).toMatch(/src: 'icons\/icon-maskable-512\.png', sizes: '512x512', type: 'image\/png', purpose: 'maskable'/);

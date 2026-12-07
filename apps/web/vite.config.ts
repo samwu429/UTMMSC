@@ -55,7 +55,7 @@ export default defineConfig({
       },
       workbox: {
         navigateFallback: `${BASE}index.html`,
-        globPatterns: ['**/*.{js,css,html,png,svg,webp,woff2,mp4}'],
+        globPatterns: ['**/*.{js,css,html,png,svg,webp,woff2}'],
         globIgnores: [
           // Deep links are answered by the site Worker, so there is no 404.html any more.
           // 深层链接由网站 Worker 应答，所以不再有 404.html。

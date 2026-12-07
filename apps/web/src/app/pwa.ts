@@ -1,22 +1,22 @@
 /**
  * Service worker updates that never hold up a launch or change the app under someone's hands.
  * - The worker is registered and checked for updates in the background; the check gives up after 3 s.
- * - A build that is already waiting at launch takes over at once, and the page reloads under the opening film,
+ * - A build that is already waiting at launch takes over at once, and the page reloads under the opening animation,
  *   before anyone uses it.
  * - A new build that installs while the app is in use waits. It takes over only after the app has been in the
  *   background for a minute, and never while work that lives only in memory (a chat message or a moment on its way)
- *   is unfinished; the page then reloads out of sight, without the opening film.
+ *   is unfinished; the page then reloads out of sight, without the opening animation.
  * - A first visit does not wait for the precache: the app runs from the network until the next launch.
  * Service Worker 更新从不拖慢启动，也不会在有人使用时替换应用。
  * - 在后台注册 Service Worker 并检查更新；检查 3 秒后放弃。
- * - 启动时已经在等待的新版本立即接管，页面在开屏影片下面重新加载，那时还没有人在使用。
+ * - 启动时已经在等待的新版本立即接管，页面在开屏动画下面重新加载，那时还没有人在使用。
  * - 应用使用期间安装好的新版本会等待。只有应用转到后台满一分钟后才接管，而且只保存在内存中的工作（正在发送的聊天消息或动态）
- *   没有完成时从不接管；页面随后在看不见的时候重新加载，不再播放开屏影片。
+ *   没有完成时从不接管；页面随后在看不见的时候重新加载，不再播放开屏动画。
  * - 第一次访问不等待预缓存：应用直接从网络运行，直到下次启动。
  */
 
-/** Set right before a reload caused by an update, so the reloaded page skips the opening film. */
-/** 因更新而重新加载之前设置，重新加载后的页面据此跳过开屏影片。 */
+/** Set right before a reload caused by an update, so the reloaded page skips the opening animation. */
+/** 因更新而重新加载之前设置，重新加载后的页面据此跳过开屏动画。 */
 export const UPDATE_RELOAD_FLAG = 'utmmsc.sw-reloaded';
 export const UPDATE_CHECK_TIMEOUT_MS = 3000;
 /** An app left open in the background is checked again when it returns, at most this often. */
@@ -45,8 +45,8 @@ export function markUpdateReload(storage: FlagStorage | null): void {
   try {
     storage?.setItem(UPDATE_RELOAD_FLAG, '1');
   } catch {
-    // Without session storage the reloaded page simply plays the film.
-    // 没有会话存储时，重新加载的页面只是照常播放开屏影片。
+    // Without session storage the reloaded page simply plays the animation.
+    // 没有会话存储时，重新加载的页面只是照常播放开屏动画。
   }
 }
 
@@ -255,10 +255,10 @@ export function createAppUpdater(deps: UpdaterDeps): AppUpdater {
   deps.container.addEventListener('controllerchange', () => {
     if (!updating) return;
     // The new build took over. Its precache no longer has this page's chunks, so the page reloads. The takeover asked
-    // at launch happens under the opening film, so that one reloads at once. Any other reloads out of sight: now if
+    // at launch happens under the opening animation, so that one reloads at once. Any other reloads out of sight: now if
     // the app has been away a while and nothing holds it, otherwise as soon as both are true. A chunk that fails to
     // load before then reloads the page by itself.
-    // 新版本已经接管。它的预缓存里不再有本页面的分块，所以页面要重新加载。启动时要求的那次接管发生在开屏影片下面，立即重新加载。
+    // 新版本已经接管。它的预缓存里不再有本页面的分块，所以页面要重新加载。启动时要求的那次接管发生在开屏动画下面，立即重新加载。
     // 其他情况都在看不见的时候重新加载：应用已经离开一段时间且没有占用就立即加载，否则等两者都满足时再加载。在那之前如果有分块加载失败，页面会自行重新加载。
     if (!holds.held && (deps.now() <= launchUntil || (away && hidden()))) reload();
     else reloadWhenHidden = true;
@@ -295,8 +295,8 @@ export function createAppUpdater(deps: UpdaterDeps): AppUpdater {
         return;
       }
       // A build found on an earlier visit is already waiting: it takes over now, before the app is in use, and the
-      // page reloads into it under the opening film. Most updates land this way; the background handover is the fallback.
-      // 上次访问时发现的新版本已经在等待：它现在就接管，那时应用还没有被使用，页面在开屏影片下面重新加载到新版本。
+      // page reloads into it under the opening animation. Most updates land this way; the background handover is the fallback.
+      // 上次访问时发现的新版本已经在等待：它现在就接管，那时应用还没有被使用，页面在开屏动画下面重新加载到新版本。
       // 大多数更新都这样完成；转到后台时的接管只是后备。
       const waiting = registration.waiting;
       if (updating && waiting && deps.container.controller && !holds.held) {

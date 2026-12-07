@@ -23,7 +23,7 @@ function deps(overrides: Partial<ChunkReloadDeps> = {}) {
 }
 
 describe('createChunkReloader', () => {
-  it('reloads into the new build, flagged so the film is skipped', () => {
+  it('reloads into the new build, flagged so the animation is skipped', () => {
     const d = deps();
     const reloader = createChunkReloader(d);
     expect(reloader.reloading).toBe(false);
