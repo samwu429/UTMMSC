@@ -61,6 +61,15 @@ const PATHS: Record<AdminIconName, ReactNode> = {
       <path d="M12 8v4.5M12 15.5v.5" />
     </>
   ),
+  // 表白墙: a note with a folded corner and a small heart, as on the 发现 row.
+  // 表白墙：一张折角便签，上面有一颗小小的心，与「发现」页那一行一致。
+  wall: (
+    <>
+      <path d="M6 3.5h8.5L19 8v11.5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-15a1 1 0 0 1 1-1Z" />
+      <path d="M14.5 3.5V8H19" />
+      <path d="M12 17.2s-3.2-1.9-3.2-4.1a1.6 1.6 0 0 1 3.2-.6 1.6 1.6 0 0 1 3.2.6c0 2.2-3.2 4.1-3.2 4.1Z" />
+    </>
+  ),
   plus: <path d="M12 5v14M5 12h14" />,
   search: (
     <>

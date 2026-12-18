@@ -22,6 +22,7 @@ import { MembersSection } from './members/Section';
 import { ReportsSection } from './moments/Section';
 import { AdminHomePage } from './pages/AdminHomePage';
 import { ReviewSection } from './review/Section';
+import { WallSection } from './wall/Section';
 import { ADMIN_HOME, adminLanding, legacyAdminPath } from './sections';
 
 const SECTION_SCREENS: Record<AdminSectionKey, ComponentType> = {
@@ -32,6 +33,7 @@ const SECTION_SCREENS: Record<AdminSectionKey, ComponentType> = {
   events: EventsSection,
   announcements: AnnouncementsSection,
   reports: ReportsSection,
+  wall: WallSection,
 };
 
 /** /admin itself: an old ?tab= link, the only section of a one-section role, or the overview. */

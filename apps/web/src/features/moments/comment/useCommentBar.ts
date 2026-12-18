@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { create } from 'zustand';
 import { useSessionStore } from '../../../shared/session/store';
 import type { CommentReplyTarget } from '../model';
@@ -22,6 +22,41 @@ export interface CommentTarget {
   /** The InteractionBox, else the footer, or the tapped comment row or notice row. */
   /** 赞和评论区，没有时为底栏，或者是被点击的评论行或消息行。 */
   anchor: () => HTMLElement | null;
+}
+
+export type CommentBarTranslate = (zh: string, en: string) => string;
+
+/**
+ * Another feature that borrows the bar, such as 表白墙, given to its CommentBarHost. Without one the bar is
+ * 好友动态's: it sends through the moments feed store with the moments placeholder and limit. A reply target's
+ * person is only read for its displayName, which the feature may set to a pseudonym.
+ * 借用评论栏的其他功能（例如表白墙），交给它的 CommentBarHost。没有时评论栏属于好友动态：通过好友动态的 store 发送，使用好友动态的
+ * 占位文字和字数上限。回复对象的 person 只读取 displayName，功能可以把它设为化名。
+ */
+export interface CommentBarFeature {
+  /** Keeps the feature's drafts apart from 好友动态's, which share the bar's memory. */
+  /** 让该功能的草稿与好友动态的草稿分开，它们共用评论栏的内存。 */
+  draftScope: string;
+  /** Longest comment in code points. */
+  /** 评论最长的码点数。 */
+  maxLength: number;
+  /** The text as the server will store it; empty means there is nothing to send. */
+  /** 服务器将保存的文字；为空表示没有可发送的内容。 */
+  normalize(text: string): string;
+  placeholder(target: CommentTarget, tr: CommentBarTranslate): string;
+  /**
+   * Sends the text; the bar clears and closes right after, keeping no draft. Answering false refuses before
+   * sending (for example contact details found), and the text stays in the open bar.
+   * 发送文字；评论栏随后清空并关闭，不保留草稿。返回 false 表示在发送前拒绝（例如发现了联系方式），文字留在打开的评论栏中。
+   */
+  send(target: CommentTarget, text: string): boolean | void;
+  /**
+   * Shown at the start of the bar's top row while it is open, such as a 匿名 / 实名 switch. Its controls must
+   * prevent the default of pointerdown and mousedown, so the textarea keeps focus and the keyboard stays up.
+   * 评论栏打开时显示在顶部一行的开头，例如「匿名 / 实名」开关。其中的控件必须阻止 pointerdown 和 mousedown 的默认行为，
+   * 输入框因此保持焦点，键盘不会收起。
+   */
+  accessory?(target: CommentTarget): ReactNode;
 }
 
 export interface CommentBarController {
@@ -116,8 +151,11 @@ export function commentDraftKey(postId: string, replyToCommentId: string | null)
   return `${postId}:${replyToCommentId ?? ''}`;
 }
 
-export function targetDraftKey(target: Pick<CommentTarget, 'postId' | 'replyTo'>): string {
-  return commentDraftKey(target.postId, target.replyTo?.commentId ?? null);
+/** The draft key of a target; `scope` (CommentBarFeature.draftScope) keeps another feature's drafts apart. */
+/** 目标的草稿键；`scope`（CommentBarFeature.draftScope）让其他功能的草稿分开存放。 */
+export function targetDraftKey(target: Pick<CommentTarget, 'postId' | 'replyTo'>, scope?: string): string {
+  const key = commentDraftKey(target.postId, target.replyTo?.commentId ?? null);
+  return scope ? `${scope}|${key}` : key;
 }
 
 export function readCommentDraft(key: string): string {

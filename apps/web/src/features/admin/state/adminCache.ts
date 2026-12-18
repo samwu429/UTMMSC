@@ -5,10 +5,12 @@ import { useSessionStore } from '../../../shared/session/store';
  * Admin's stale-while-revalidate cache, the infoCache pattern of useRoomInfo: a section opened again shows what it
  * had at once and refreshes in the background. Module level, so it outlives the screens, and emptied when the
  * member signs out, another member signs in or the viewed role changes (every answer depends on it).
- * Keys: applications, yearRequests, members, channels, channel:<id>, events, announcements, invites, reports:<status>.
+ * Keys: applications, yearRequests, members, channels, channel:<id>, events, announcements, invites, reports:<status>,
+ * wall:<tab> (pending, reports, hidden), wall:mutes, wall:log, wall:settings. A 查看作者 answer is never cached.
  * 管理后台的「先显示旧数据、后台再刷新」缓存，即 useRoomInfo 的 infoCache 模式：再次打开某个板块时立即显示已有内容，并在后台刷新。
  * 位于模块层，因而比各界面存在得更久；成员退出、换了一个成员登录或当前视角的身份改变时清空（每个结果都取决于身份）。
- * 键：applications、yearRequests、members、channels、channel:<id>、events、announcements、invites、reports:<状态>。
+ * 键：applications、yearRequests、members、channels、channel:<id>、events、announcements、invites、reports:<状态>、
+ * wall:<标签>（pending、reports、hidden）、wall:mutes、wall:log、wall:settings。「查看作者」的结果从不缓存。
  */
 
 export interface AdminQueryState<T> {

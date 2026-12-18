@@ -1,0 +1,41 @@
+import { describe, expect, it } from 'vitest';
+import composer from './WallComposerPage.tsx?raw';
+import detail from './WallDetailPage.tsx?raw';
+import mine from './WallMinePage.tsx?raw';
+import notices from './WallNoticesPage.tsx?raw';
+import wall from './WallPage.tsx?raw';
+
+/**
+ * The dependency lists of the effects in a page's source that load from the wall store.
+ * 页面源码中从表白墙 store 加载数据的 effect 的依赖列表。
+ */
+function loadEffectDeps(source: string): string[][] {
+  const deps: string[][] = [];
+  for (const match of source.matchAll(/useEffect\(\(\) => \{([\s\S]*?)\n {2}\}, \[([^\]]*)\]\);/g)) {
+    if (/\.load(?:List|Detail|Notices)\(/.test(match[1] ?? '')) deps.push((match[2] ?? '').split(',').map((dep) => dep.trim()).filter(Boolean));
+  }
+  return deps;
+}
+
+/**
+ * A role change empties the lists, the details and the viewer while a page is open. Each wall page keys its load
+ * on the store's reset counter, so it asks again at once instead of showing a skeleton or a spinner for good.
+ * 身份改变会在页面打开时清空列表、详情和查看者。每个表白墙页面都以 store 的重置计数作为加载的依据，因此会立即重新请求，
+ * 而不是一直显示骨架屏或转圈。
+ */
+describe('wall pages after a store reset', () => {
+  const pages = { wall, mine, detail, notices, composer };
+
+  for (const [name, source] of Object.entries(pages)) {
+    it(`${name} loads again when the store resets`, () => {
+      expect(source).toContain('useWallStore((s) => s.resets)');
+      expect(loadEffectDeps(source).some((deps) => deps.includes('resets'))).toBe(true);
+    });
+  }
+
+  it('reads the effects it checks, so a reworded page cannot pass by having none', () => {
+    expect(loadEffectDeps(wall)).toContainEqual(['sort', 'resets']);
+    expect(loadEffectDeps(detail)).toContainEqual(['postId', 'resets']);
+    expect(loadEffectDeps(mine)).toContainEqual(['resets']);
+  });
+});

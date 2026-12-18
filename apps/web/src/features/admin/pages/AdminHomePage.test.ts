@@ -126,6 +126,23 @@ describe('admin overview', () => {
     expect(page).not.toContain('动态投诉');
   });
 
+  it('lists the wall’s waiting confessions and reports for its moderators', () => {
+    signIn(member('president'), { pendingApplications: 0, openReports: 0, pendingWallPosts: 2, openWallReports: 1 });
+    const html = render(AdminHomePage);
+    const page = text(html);
+    expect(page).toContain('2 条表白待审核');
+    expect(page).toContain('1 条表白墙投诉待处理');
+    expect(page).toContain('表白墙');
+    expect(html).toContain('href="/admin/wall?tab=reports"');
+  });
+
+  it('shows the secretary-general the wall’s pending card even with nothing waiting', () => {
+    signIn(member('secretary_general'), { pendingApplications: 0, pendingWallPosts: 0, openWallReports: 0 });
+    const page = text(render(AdminHomePage));
+    expect(page).toContain('暂时没有需要处理的事');
+    expect(page).toContain('表白墙');
+  });
+
   it('hides the pending card when the server has no summary yet, instead of claiming nothing waits', () => {
     signIn(member('president'), {}, 'unavailable');
     const page = text(render(AdminHomePage));
@@ -170,6 +187,15 @@ describe('admin sidebar', () => {
     expect(html).toMatch(/<a[^>]*aria-current="page"[^>]*href="\/admin\/members"/);
     expect(page).toContain('3 项待处理');
     expect(page).toContain('4 项待处理');
+  });
+
+  it('shows the audit vice president only the wall, for its log', () => {
+    signIn(member('vp_audit'), {});
+    const page = text(render(AdminSidebar, '/admin/wall'));
+    expect(page).toContain('表白墙');
+    expect(page).not.toContain('管理首页');
+    expect(page).not.toContain('动态投诉');
+    expect(page).not.toContain('待处理');
   });
 
   it('shows a one-section role only its section, with no overview to bounce off', () => {

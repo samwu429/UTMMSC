@@ -21,14 +21,14 @@ const EXPECTED: Record<Role, string[]> = {
   honorary_external: [],
   head_technology: [],
   head_academic: [],
-  head_publicity: [],
+  head_publicity: ['wall'],
   head_sponsorship: [],
   head_events: ['events'],
-  secretary_general: ['review', 'announcements'],
+  secretary_general: ['review', 'announcements', 'wall'],
   vp_finance: [],
-  vp_audit: [],
-  president: ['review', 'members', 'channels', 'events', 'announcements', 'reports'],
-  superadmin: ['review', 'members', 'advisors', 'channels', 'events', 'announcements', 'reports'],
+  vp_audit: ['wall'],
+  president: ['review', 'members', 'channels', 'events', 'announcements', 'reports', 'wall'],
+  superadmin: ['review', 'members', 'advisors', 'channels', 'events', 'announcements', 'reports', 'wall'],
 };
 
 describe('adminSectionsFor', () => {
@@ -76,13 +76,28 @@ describe('review permissions', () => {
 
 describe('adminCountsFor', () => {
   it('gives the secretary no member counts and the head of events only events', () => {
-    expect(adminCountsFor('secretary_general')).toEqual(['pendingApplications', 'announcementRecipients']);
+    expect(adminCountsFor('secretary_general')).toEqual(['pendingApplications', 'announcementRecipients', 'pendingWallPosts', 'openWallReports']);
     expect(adminCountsFor('head_events')).toEqual(['upcomingEvents']);
     expect(adminCountsFor('student')).toEqual([]);
   });
 
+  it('gives wall moderators the wall counts and the audit vice president none', () => {
+    expect(adminCountsFor('head_publicity')).toEqual(['pendingWallPosts', 'openWallReports']);
+    expect(adminCountsFor('vp_audit')).toEqual([]);
+  });
+
   it('gives the president everything but year requests and invitations, and the system admin everything', () => {
-    expect(adminCountsFor('president')).toEqual(['pendingApplications', 'openReports', 'activeMembers', 'disabledMembers', 'channels', 'upcomingEvents', 'announcementRecipients']);
+    expect(adminCountsFor('president')).toEqual([
+      'pendingApplications',
+      'openReports',
+      'activeMembers',
+      'disabledMembers',
+      'channels',
+      'upcomingEvents',
+      'announcementRecipients',
+      'pendingWallPosts',
+      'openWallReports',
+    ]);
     expect(adminCountsFor('superadmin')).toEqual([...ADMIN_COUNT_KEYS]);
   });
 });
@@ -95,6 +110,8 @@ describe('badges', () => {
     expect(adminBadgeCount('members', counts)).toBe(0);
     expect(adminPendingTotal(counts)).toBe(6);
     expect(adminPendingTotal({})).toBe(0);
+    expect(adminBadgeCount('wall', { pendingWallPosts: 2, openWallReports: 5 })).toBe(7);
+    expect(adminPendingTotal({ ...counts, pendingWallPosts: 2, openWallReports: 5 })).toBe(13);
     expect(adminBadgeCount('review', { pendingApplications: 2 })).toBe(2);
   });
 });

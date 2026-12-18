@@ -16,9 +16,19 @@ export interface NotificationPrefs {
   /** 课表提醒: class and assignment reminders. Their times are set in the timetable itself. */
   /** 课表提醒：上课提醒和作业提醒。提醒时间在课表里设置。 */
   timetable: boolean;
+  /** 表白墙: comments and replies to the member, and a decision on their pending confession. Likes never push. */
+  /** 表白墙：别人评论、回复了成员，或成员待审核的表白有了结果。心动从不推送。 */
+  wall: boolean;
 }
 
-export const DEFAULT_NOTIFICATION_PREFS: Readonly<NotificationPrefs> = Object.freeze({ messages: true, events: true, preview: true, moments: true, timetable: true });
+export const DEFAULT_NOTIFICATION_PREFS: Readonly<NotificationPrefs> = Object.freeze({
+  messages: true,
+  events: true,
+  preview: true,
+  moments: true,
+  timetable: true,
+  wall: true,
+});
 
 export const PUSH_DEVICE_KINDS = ['webpush', 'fcm'] as const;
 export type PushDeviceKind = (typeof PUSH_DEVICE_KINDS)[number];
@@ -82,12 +92,13 @@ export interface EventNotificationRow {
  * under the same tag, quietly where the device allows it. event: a club event notice. test: from Settings.
  * moment: a comment, a reply or a moderator's removal in 好友动态, which alerts. moment_recall: replaces the
  * notice of a comment that was deleted, under the same tag, quietly. class: a timetable class is about to
- * start. assignment: a timetable assignment is due soon.
+ * start. assignment: a timetable assignment is due soon. wall: a comment, a reply or a decision on a pending post in
+ * 表白墙, which alerts.
  * message：新聊天消息。recall：消息被撤回或删除后，以相同 tag 替换其通知，设备允许时不再提醒。event：社团活动通知。test：来自设置页。
  * moment：好友动态中的评论、回复或管理员移除，会提醒。moment_recall：评论被删除后，以相同 tag 安静地替换其通知。
- * class：课表中的一节课快要开始。assignment：课表中的一项作业快要截止。
+ * class：课表中的一节课快要开始。assignment：课表中的一项作业快要截止。wall：表白墙中的评论、回复或待审核表白的审核结果，会提醒。
  */
-export const PUSH_KINDS = ['message', 'recall', 'event', 'test', 'moment', 'moment_recall', 'class', 'assignment'] as const;
+export const PUSH_KINDS = ['message', 'recall', 'event', 'test', 'moment', 'moment_recall', 'class', 'assignment', 'wall'] as const;
 export type PushKind = (typeof PUSH_KINDS)[number];
 
 /**

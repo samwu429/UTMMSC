@@ -181,6 +181,23 @@ describe('buildFcmMessage', () => {
     expect(recall.message.data).toEqual({ url: 'u', kind: 'moment_recall', tag: 'moment:pst_1', postId: 'pst_1' });
   });
 
+  it('sends 表白墙 activity on the wall channel at normal priority, collapsed by post', () => {
+    const wall = buildFcmMessage(
+      't',
+      { title: '表白墙', body: '有人评论了你的表白：加油', tag: 'wall:wps_1', url: 'u', kind: 'wall', postId: 'wps_1' },
+      { ttl: 86_400, urgency: 'normal' },
+    ) as { message: { android: Record<string, unknown> & { notification: Record<string, unknown> }; data: Record<string, string> } };
+    expect(wall.message.android).toMatchObject({ priority: 'NORMAL', collapse_key: 'wall:wps_1' });
+    expect(wall.message.android.notification).toMatchObject({
+      channel_id: 'wall',
+      tag: 'wall:wps_1',
+      notification_priority: 'PRIORITY_DEFAULT',
+      default_sound: true,
+      default_vibrate_timings: true,
+    });
+    expect(wall.message.data).toEqual({ url: 'u', kind: 'wall', tag: 'wall:wps_1', postId: 'wps_1' });
+  });
+
   it('sends timetable reminders on the timetable channel at high priority, collapsed by tag, without the TTL hint in data', () => {
     type Built = { message: { android: Record<string, unknown> & { notification: Record<string, unknown> }; data: Record<string, string> } };
     for (const [kind, tag] of [

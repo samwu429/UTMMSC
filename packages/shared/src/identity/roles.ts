@@ -51,13 +51,13 @@ export const ROLE_DUTIES: Record<Role, string> = {
   honorary_external: '校外荣誉顾问。权限与普通成员相同。只能通过系统管理员的邀请注册，可以有多人。',
   head_technology: '官网、系统和项目。可上传文件。只属于科技部。',
   head_academic: '学术互助。可上传文件。只属于学术部。',
-  head_publicity: '宣传与招新。可上传文件。只属于宣传部。',
+  head_publicity: '宣传与招新。可上传文件，可管理表白墙。只属于宣传部。',
   head_sponsorship: '审查赞助。可上传文件。只属于赞助部。',
   head_events: '策划活动。可发布活动并上传文件。只属于活动部。',
-  secretary_general: '会员名单、会议通知和档案。可审核入会、上传文件、发通知。',
+  secretary_general: '会员名单、会议通知和档案。可审核入会、上传文件、发通知、管理表白墙。',
   vp_finance: '收支与预算。可上传财务文件。不能签字以外的管理。',
-  vp_audit: '监督账目和档案。不能改职位，也不能代签。',
-  president: '统筹运作。可任命部长、审核成员、管频道、发公告和活动。',
+  vp_audit: '监督账目和档案。可查看表白墙操作记录。不能改职位，也不能代签。',
+  president: '统筹运作。可任命部长、审核成员、管频道、发公告和活动，并负责表白墙。',
   superadmin: '系统账号，权限齐全。不是章程职位。',
 };
 
@@ -80,6 +80,12 @@ export const PERMISSIONS = [
   'members.approve',
   'members.assign_role',
   'announcements.send',
+  // 表白墙: moderate the queue; reveal an anonymous author, with a logged reason; read the action log; change wall settings.
+  // 表白墙：处理审核与投诉；填写理由并留下记录后查看匿名作者；查看操作记录；修改表白墙设置。
+  'wall.moderate',
+  'wall.reveal',
+  'wall.audit',
+  'wall.manage',
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
@@ -94,12 +100,14 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
   honorary_external: MEMBER,
   head_technology: FILES,
   head_academic: FILES,
-  head_publicity: FILES,
+  head_publicity: [...FILES, 'wall.moderate'],
   head_sponsorship: FILES,
   head_events: [...FILES, 'events.manage'],
-  secretary_general: [...FILES, 'members.approve', 'announcements.send'],
+  secretary_general: [...FILES, 'members.approve', 'announcements.send', 'wall.moderate'],
   vp_finance: FILES,
-  vp_audit: MEMBER,
+  // Oversight without powers: reads who did what on the wall, changes nothing.
+  // 只监督不管理：能查看表白墙上谁做了什么，但不能改动任何内容。
+  vp_audit: [...MEMBER, 'wall.audit'],
   president: [
     ...FILES,
     'events.manage',
@@ -108,6 +116,10 @@ export const ROLE_PERMISSIONS: Record<Role, readonly Permission[]> = {
     'members.approve',
     'members.assign_role',
     'announcements.send',
+    'wall.moderate',
+    'wall.reveal',
+    'wall.audit',
+    'wall.manage',
   ],
   superadmin: PERMISSIONS,
 };

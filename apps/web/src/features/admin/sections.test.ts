@@ -50,11 +50,14 @@ describe('admin paths', () => {
     expect(sectionOfPath('/admin/members/mem_1/role')).toBe('members');
     expect(sectionOfPath('/admin/review/applications/app_1')).toBe('review');
     expect(sectionOfPath('/admin/reportsx')).toBeNull();
+    expect(sectionOfPath('/admin/wall/comment/wc_1')).toBe('wall');
     expect(sectionOfPath('/discover')).toBeNull();
   });
 
   it('lands a role with one section straight in it, and everyone else on the overview', () => {
     expect(adminLanding('head_events')).toBe('/admin/events');
+    expect(adminLanding('head_publicity')).toBe('/admin/wall');
+    expect(adminLanding('vp_audit')).toBe('/admin/wall');
     expect(adminLanding('president')).toBeNull();
     expect(adminLanding('secretary_general')).toBeNull();
     expect(adminLanding('superadmin')).toBeNull();
@@ -69,6 +72,9 @@ describe('section back buttons', () => {
     expect(sectionBackTarget('president')).toEqual({ to: '/admin', zh: '管理', en: 'Admin' });
     expect(sectionBackTarget('superadmin').to).toBe('/admin');
     expect(sectionBackTarget('head_events')).toEqual({ to: '/discover', zh: '发现', en: 'Discover' });
+    expect(sectionBackTarget('head_publicity').to).toBe('/discover');
+    expect(sectionBackTarget('vp_audit').to).toBe('/discover');
+    expect(sectionBackTarget('secretary_general').to).toBe('/admin');
   });
 });
 
@@ -97,6 +103,19 @@ describe('overview words', () => {
     expect(items[2]).toMatchObject({ zh: '2 条动态投诉待处理', en: '2 reports open' });
   });
 
+  it('puts the wall after them: confessions to review, then wall reports', () => {
+    expect(pendingItems({ pendingWallPosts: 0, openWallReports: 0 })).toEqual([]);
+    const items = pendingItems({ openWallReports: 1, pendingWallPosts: 4, openReports: 2, pendingApplications: 1 });
+    expect(items.map((item) => [item.key, item.count, item.path])).toEqual([
+      ['pendingApplications', 1, '/admin/review?type=applications'],
+      ['openReports', 2, '/admin/reports'],
+      ['pendingWallPosts', 4, '/admin/wall'],
+      ['openWallReports', 1, '/admin/wall?tab=reports'],
+    ]);
+    expect(items[2]).toMatchObject({ zh: '4 条表白待审核', en: '4 confessions waiting for review' });
+    expect(items[3]).toMatchObject({ zh: '1 条表白墙投诉待处理', en: '1 confession wall report open' });
+  });
+
   it('puts a value beside a section only when there is one to show', () => {
     expect(sectionValue('members', { activeMembers: 128 })).toEqual({ zh: '128 人', en: '128 members' });
     expect(sectionValue('members', {})).toBeNull();
@@ -107,6 +126,7 @@ describe('overview words', () => {
     expect(sectionValue('events', { upcomingEvents: 0 })).toBeNull();
     expect(sectionValue('announcements', { announcementRecipients: 100 })).toBeNull();
     expect(sectionValue('review', { pendingApplications: 3 })).toBeNull();
+    expect(sectionValue('wall', { pendingWallPosts: 3, openWallReports: 1 })).toBeNull();
   });
 
   it('builds the 概况 line from the counts the role has', () => {

@@ -5,6 +5,7 @@ import {
   ADMIN_SECTIONS,
   adminBadgeCount,
   adminSectionsFor,
+  canModerateWall,
   type AdminCounts,
   type AdminSectionKey,
 } from '@utmmsc/shared';
@@ -22,6 +23,8 @@ const PENDING_ICON: Record<string, AdminSectionKey> = {
   pendingApplications: 'review',
   pendingYearRequests: 'review',
   openReports: 'reports',
+  pendingWallPosts: 'wall',
+  openWallReports: 'wall',
 };
 
 /**
@@ -146,7 +149,9 @@ export function AdminHomePage() {
   if (!member) return null;
   const sections = adminSectionsFor(member.role);
   const quick = quickActionsFor(member.role);
-  const showsPending = sections.includes('review') || sections.includes('reports');
+  // The audit vice president opens 表白墙 only to read its log and has no waiting work there.
+  // 监督审计副主席打开表白墙只为查看操作记录，那里没有需要他处理的事。
+  const showsPending = sections.includes('review') || sections.includes('reports') || canModerateWall(member.role);
   const facts = counts ? overviewFacts(counts) : [];
 
   return (

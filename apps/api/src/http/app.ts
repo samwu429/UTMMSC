@@ -14,6 +14,7 @@ import { miniappRoutes } from './routes/miniapps';
 import { momentRoutes } from './routes/moments';
 import { notificationRoutes } from './routes/notifications';
 import { stickerRoutes } from './routes/stickers';
+import { wallRoutes } from './routes/wall';
 import { serveMemberMedia } from './routes/members/media';
 
 /** Composes all route groups under one Hono app with shared CORS and error handling. */
@@ -38,6 +39,7 @@ export function createApp() {
   app.route('/home', homeRoutes);
   app.route('/miniapps', miniappRoutes);
   app.route('/moments', momentRoutes);
+  app.route('/wall', wallRoutes);
   app.route('/notifications', notificationRoutes);
   app.route('/admin', adminRoutes);
   return app;

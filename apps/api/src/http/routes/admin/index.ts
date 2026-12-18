@@ -67,7 +67,7 @@ adminRoutes.get('/summary', memberRateLimit('admin:summary', 60, MINUTE), async 
   const role = viewedRole(member);
   const response: AdminSummaryResponse = {
     sections: adminSectionsFor(role),
-    counts: await loadAdminCounts(c.env.DB, adminCountsFor(role), { viewerId: member.id, now: nowIso() }),
+    counts: await loadAdminCounts(c.env.DB, adminCountsFor(role), { viewerId: member.id, viewerRole: role, now: nowIso() }),
   };
   return c.json(response);
 });

@@ -5,6 +5,9 @@ import { toast } from '../../shared/ui/toast';
 import { useOverviewStore } from '../chat/state/overviewStore';
 import { MOMENTS_PUSH_MESSAGE } from '../moments/model';
 import { useMomentsBadge } from '../moments/state/badgeStore';
+import { WALL_HOME_PATH, WALL_PUSH_MESSAGE } from '../wall/model';
+import { emitWallPush } from '../wall/pushEvents';
+import { useWallBadge } from '../wall/state/badgeStore';
 import { appPathFromUrl, isSameScreen } from './links';
 import { closeNativeNotifications, listenForNativeNotifications } from './nativePush';
 import { closeNotificationsOnSignOut, refreshAfterReturn, refreshNotificationStatus } from './notifications';
@@ -29,6 +32,39 @@ function onMomentsHome(pathname: string): boolean {
 }
 
 /**
+ * The confession `postId` is open, which shows a new comment itself, so a wall push about it needs no toast.
+ * 表白 `postId` 正在打开，它会自己显示新的评论，因此关于它的表白墙推送不需要提示。
+ */
+function onWallPost(pathname: string, postId: string): boolean {
+  const prefix = `${WALL_HOME_PATH}/`;
+  if (!pathname.startsWith(prefix)) return false;
+  const rest = pathname.slice(prefix.length).replace(/\/$/, '');
+  if (!rest || rest.includes('/')) return false;
+  try {
+    return decodeURIComponent(rest) === postId;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A wall push means the 表白墙 badge is behind, and an open confession or 消息 may be too: the badge is forced to
+ * refresh and the open wall page is told.
+ * 收到表白墙推送说明表白墙角标已经过时，已打开的表白或「消息」也可能过时：强制刷新角标，并通知已打开的表白墙页面。
+ */
+function wallPushArrived(postId: string | null): void {
+  void useWallBadge
+    .getState()
+    .refresh({ force: true })
+    .catch(() => undefined);
+  emitWallPush(postId);
+}
+
+function postIdOf(data: Record<string, unknown> | null | undefined): string | null {
+  return typeof data?.postId === 'string' && data.postId ? data.postId : null;
+}
+
+/**
  * A moments push means the 发现 badge and the 好友动态 row are behind. The push only goes out after the write,
  * so a forced refresh sees it, even right after another refresh.
  * 收到好友动态推送说明「发现」角标和「好友动态」一行已经过时。推送在写入之后才发出，因此即使刚刷新过，强制刷新也能看到它。
@@ -44,9 +80,11 @@ function refreshMomentsBadge(): void {
  * Opens the screen a tapped notification points to, in the browser (asked by the service worker) and in
  * the Android app (told by the push plugin). It also keeps the device status fresh, since permission can
  * change in the browser or system settings while the app is in the background, and clears the shade
- * when the session ends. A moments push, in either place, refreshes the 好友动态 badge.
+ * when the session ends. A moments push, in either place, refreshes the 好友动态 badge; a wall push the 表白墙 badge
+ * and the open wall page.
  * 打开被点击的通知所指向的页面：浏览器中由 Service Worker 发来请求，安卓 App 中由推送插件告知。同时保持设备状态最新，
- * 因为应用在后台时，权限可能在浏览器或系统设置中被更改；会话结束时还会清空通知栏。无论在哪一端，收到好友动态推送都会刷新好友动态角标。
+ * 因为应用在后台时，权限可能在浏览器或系统设置中被更改；会话结束时还会清空通知栏。无论在哪一端，收到好友动态推送都会刷新好友动态角标；
+ * 收到表白墙推送会刷新表白墙角标和已打开的表白墙页面。
  */
 export function NotificationBridge() {
   const navigate = useNavigate();
@@ -82,6 +120,12 @@ export function NotificationBridge() {
         refreshMomentsBadge();
         return;
       }
+      // Sent for every wall push, shown or not.
+      // 每次表白墙推送都会发来，无论是否显示了通知。
+      if (data?.type === WALL_PUSH_MESSAGE) {
+        wallPushArrived(postIdOf(data as Record<string, unknown>));
+        return;
+      }
       if (!data || data.type !== NAVIGATE) return;
       event.ports[0]?.postMessage('ok');
       open(data.url);
@@ -114,6 +158,12 @@ export function NotificationBridge() {
           // shade from before, is taken out instead.
           // 安静的替换通知此刻无法显示，所以改为把之前留在通知栏里的那条已删除评论的通知移除。
           if (typeof data?.tag === 'string') void closeNativeNotifications(data.tag).catch(() => undefined);
+        } else if (kind === 'wall') {
+          const postId = postIdOf(data);
+          wallPushArrived(postId);
+          if (!(postId && onWallPost(locationRef.current.pathname, postId)) && notification.title) {
+            toast([notification.title, notification.body].filter(Boolean).join('\n'), { ms: FOREGROUND_TOAST_MS });
+          }
         } else if (kind === 'test') {
           if (!noteTestArrival('foreground')) toast(tr('测试通知已到达。App 开着时，安卓不会把通知放进通知栏。', 'The test notification arrived. While the app is open, Android keeps notifications out of the shade.'), { ms: FOREGROUND_TOAST_MS });
         } else if (notification.title) toast([notification.title, notification.body].filter(Boolean).join('\n'), { ms: FOREGROUND_TOAST_MS });

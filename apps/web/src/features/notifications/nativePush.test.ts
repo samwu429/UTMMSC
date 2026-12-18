@@ -111,44 +111,47 @@ describe('channel settings', () => {
     expect(channelIssue(undefined)).toBeNull();
   });
 
-  it('reports the messages, events, moments and timetable channels, and nothing where Android has no channels', async () => {
+  it('reports the messages, events, moments, timetable and wall channels, and nothing where Android has no channels', async () => {
     push.listChannels.mockResolvedValue({
       channels: [
         { id: 'messages', importance: 0 },
         { id: 'events', importance: 4 },
         { id: 'moments', importance: 2 },
         { id: 'timetable', importance: 0 },
+        { id: 'wall', importance: 2 },
         { id: 'other', importance: 1 },
       ],
     });
-    expect(await nativeChannelIssues()).toEqual({ messages: 'off', events: null, moments: 'quiet', timetable: 'off' });
+    expect(await nativeChannelIssues()).toEqual({ messages: 'off', events: null, moments: 'quiet', timetable: 'off', wall: 'quiet' });
     push.listChannels.mockResolvedValue({ channels: [{ id: 'timetable', importance: 1 }] });
     expect((await nativeChannelIssues())?.timetable).toBe('quiet');
     push.listChannels.mockRejectedValue(new Error('not available on Android 7'));
     expect(await nativeChannelIssues()).toBeNull();
   });
 
-  it('says nothing about the moments and timetable channels before the web has created them', async () => {
+  it('says nothing about the moments, timetable and wall channels before the web has created them', async () => {
     push.listChannels.mockResolvedValue({ channels: [{ id: 'messages', importance: 5 }, { id: 'events', importance: 4 }] });
-    expect(await nativeChannelIssues()).toEqual({ messages: null, events: null, moments: null, timetable: null });
+    expect(await nativeChannelIssues()).toEqual({ messages: null, events: null, moments: null, timetable: null, wall: null });
   });
 
-  it('creates moments, at a level that sounds without a pop-up, and timetable, which pops up like events, once', async () => {
+  it('creates moments and wall, at a level that sounds without a pop-up, and timetable, which pops up like events, once', async () => {
     await ensureNativeChannels();
     expect(push.createChannel.mock.calls.map(([channel]) => [channel.id, channel.importance])).toEqual([
       ['messages', 5],
       ['events', 4],
       ['moments', 3],
       ['timetable', 4],
+      ['wall', 3],
     ]);
     expect(push.createChannel).toHaveBeenCalledWith(expect.objectContaining({ id: 'moments', name: '好友动态', vibration: true }));
-    expect(push.createChannel).toHaveBeenLastCalledWith(
+    expect(push.createChannel).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'timetable', name: '课表提醒', description: '上课前和作业截止前提醒，时间在课表里设置', vibration: true }),
     );
+    expect(push.createChannel).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'wall', name: '表白墙', vibration: true }));
     expect(channelIssue(3)).toBeNull();
     expect(channelIssue(4)).toBeNull();
     await ensureNativeChannels();
-    expect(push.createChannel).toHaveBeenCalledTimes(4);
+    expect(push.createChannel).toHaveBeenCalledTimes(5);
   });
 });
 

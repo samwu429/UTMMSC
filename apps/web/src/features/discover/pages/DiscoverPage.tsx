@@ -9,6 +9,7 @@ import { useAdminCounts, useAdminSummary } from '../../admin/state/summaryStore'
 import { useMomentsBadge } from '../../moments/state/badgeStore';
 import { MemberAvatar } from '../../profile/InitialAvatar';
 import { ChevronIcon } from '../../profile/icons';
+import { useWallBadge } from '../../wall/state/badgeStore';
 
 function Glyph({ children }: { children: ReactNode }) {
   return (
@@ -66,6 +67,7 @@ export function DiscoverPage() {
   const member = useSessionStore((s) => s.member);
   const unread = useMomentsBadge((s) => s.unread);
   const newPosts = useMomentsBadge((s) => s.newPosts);
+  const wallUnread = useWallBadge((s) => s.unread);
   // The same registry as admin itself, by the viewed role: 管理 shows when the role sees at least one section.
   // 与管理后台本身使用同一个权限表，按当前视角的身份判断：该身份至少能看到一个板块时才显示「管理」。
   const admin = canOpenAdmin(member);
@@ -78,6 +80,7 @@ export function DiscoverPage() {
   const role = member?.role;
   useEffect(() => {
     void useMomentsBadge.getState().refresh();
+    void useWallBadge.getState().refresh();
   }, []);
   useEffect(() => {
     if (admin) void useAdminSummary.getState().refresh();
@@ -96,6 +99,21 @@ export function DiscoverPage() {
             <Glyph>
               <path d="M4 8.5h3l1.2-2h7.6L17 8.5h3v9H4v-9Z" />
               <circle cx="12" cy="12.5" r="2.2" />
+            </Glyph>
+          }
+        />
+        <Row
+          to="/discover/wall"
+          title={tr('表白墙', 'Confession wall')}
+          trailing={wallUnread > 0 ? <UnreadDot count={wallUnread} className="mr-1" /> : undefined}
+          spoken={wallUnread > 0 ? tr(`，${wallUnread} 条新消息`, `, ${wallUnread} new`) : undefined}
+          icon={
+            <Glyph>
+              {/* A folded note with a small heart. */}
+              {/* 折角的便笺，中间一颗小小的心。 */}
+              <path d="M5.5 4h9.5l3.5 3.5V20h-13V4Z" />
+              <path d="M15 4v3.5h3.5" />
+              <path d="M12 16.5s-3.2-1.9-3.2-4a1.7 1.7 0 0 1 3.2-.8 1.7 1.7 0 0 1 3.2.8c0 2.1-3.2 4-3.2 4Z" />
             </Glyph>
           }
         />

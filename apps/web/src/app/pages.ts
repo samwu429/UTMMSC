@@ -30,6 +30,7 @@ const loadDiscover = () => import('../features/discover/pages/DiscoverPage');
 const loadSettings = () => import('../features/settings/pages/SettingsPage');
 const loadMiniapps = () => import('../features/miniapps/pages/MiniappsPage');
 const loadTimetable = () => import('../features/timetable/pages/TimetablePage');
+const loadWall = () => import('../features/wall/pages/WallPage');
 
 export const RegisterPage = page(() => import('../features/auth/pages/RegisterPage'), (m) => m.RegisterPage);
 export const ApplyPage = page(() => import('../features/auth/pages/ApplyPage'), (m) => m.ApplyPage);
@@ -48,6 +49,14 @@ export const MomentNoticesPage = page(() => import('../features/moments/pages/Mo
 export const MemberMomentsPage = page(() => import('../features/moments/pages/MemberMomentsPage'), (m) => m.MemberMomentsPage);
 export const MomentSettingsPage = page(() => import('../features/moments/pages/MomentSettingsPage'), (m) => m.MomentSettingsPage);
 
+/** 表白墙 under 发现: the wall, 写表白, 我的表白, 消息 and one confession. */
+/** 「发现」下的表白墙：墙、写表白、我的表白、消息和单条表白。 */
+export const WallPage = page(loadWall, (m) => m.WallPage);
+export const WallComposerPage = page(() => import('../features/wall/pages/WallComposerPage'), (m) => m.WallComposerPage);
+export const WallMinePage = page(() => import('../features/wall/pages/WallMinePage'), (m) => m.WallMinePage);
+export const WallNoticesPage = page(() => import('../features/wall/pages/WallNoticesPage'), (m) => m.WallNoticesPage);
+export const WallDetailPage = page(() => import('../features/wall/pages/WallDetailPage'), (m) => m.WallDetailPage);
+
 export const MemberPage = page(() => import('../features/directory/pages/MemberPage'), (m) => m.MemberPage);
 export const MiniappsPage = page(loadMiniapps, (m) => m.MiniappsPage);
 export const DiscoverPage = page(loadDiscover, (m) => m.DiscoverPage);
@@ -63,11 +72,16 @@ export const AdminRoutes = page(() => import('../features/admin/AdminRoutes'), (
 
 /**
  * Loaded while the browser is idle after launch, most likely first: a chat room, 好友动态, the timetable (its card is
- * on 首页), then the other tabs. A tap on any of them then opens at once, without waiting for its chunk.
- * 启动后在浏览器空闲时加载，最可能先打开的排在前面：聊天室、好友动态、课表（它的卡片就在首页上），然后是其他标签页。
- * 点开它们时就能立即显示，不必等待分块。
+ * on 首页), then the other tabs, and last the wall itself (its row is on 发现; its other pages load when opened). A
+ * tap on any of them then opens at once, without waiting for its chunk.
+ * 启动后在浏览器空闲时加载，最可能先打开的排在前面：聊天室、好友动态、课表（它的卡片就在首页上），然后是其他标签页，最后是表白墙
+ * 本身（入口在「发现」中；它的其他页面在打开时才加载）。点开它们时就能立即显示，不必等待分块。
  */
-export const IDLE_PRELOADS: ReadonlyArray<() => Promise<unknown>> = [loadRoom, loadMoments, loadTimetable, loadDiscover, loadSettings, loadMiniapps];
+export const IDLE_PRELOADS: ReadonlyArray<() => Promise<unknown>> = [loadRoom, loadMoments, loadTimetable, loadDiscover, loadSettings, loadMiniapps, loadWall];
+
+/** The one wall chunk preloaded, for the test that keeps it to one. */
+/** 预加载的那一个表白墙分块，供测试确认只预加载一个。 */
+export const WALL_PRELOAD = loadWall;
 
 /** How long after the page has loaded preloading starts, so it stays clear of the opening animation and the first requests. */
 /** 页面加载完成后多久开始预加载，以避开开屏动画和首批请求。 */

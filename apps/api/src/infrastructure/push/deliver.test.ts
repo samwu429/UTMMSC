@@ -34,6 +34,11 @@ describe('delivery options', () => {
     expect(deliveryOptions('event')).toEqual({ ttl: 172_800, urgency: 'normal' });
   });
 
+  it('keeps 表白墙 activity a day at normal urgency, like friend updates', () => {
+    expect(deliveryOptions('wall')).toEqual({ ttl: 86_400, urgency: 'normal' });
+    expect(deliveryOptions('wall')).toEqual(deliveryOptions('moment'));
+  });
+
   it('keeps timetable reminders urgent, a class for half an hour and an assignment for half a day', () => {
     expect(deliveryOptions('class')).toEqual({ ttl: 1800, urgency: 'high' });
     expect(deliveryOptions('assignment')).toEqual({ ttl: 43_200, urgency: 'high' });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { IDLE_PRELOADS, preloadOneByOne } from './pages';
+import { IDLE_PRELOADS, WALL_PRELOAD, preloadOneByOne } from './pages';
 
 /** An idle host whose callbacks run only when the test says so. */
 /** 一个空闲宿主，它的回调只在测试要求时才运行。 */
@@ -127,5 +127,10 @@ describe('IDLE_PRELOADS', () => {
   it('preloads a handful of pages, never every page', () => {
     expect(IDLE_PRELOADS.length).toBeGreaterThanOrEqual(2);
     expect(IDLE_PRELOADS.length).toBeLessThanOrEqual(8);
+  });
+
+  it('preloads the wall once, only its main page', () => {
+    expect(IDLE_PRELOADS.filter((load) => load === WALL_PRELOAD)).toHaveLength(1);
+    expect(String(WALL_PRELOAD)).toContain('wall/pages/WallPage');
   });
 });

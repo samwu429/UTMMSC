@@ -94,12 +94,63 @@ async function send<T = Record<string, unknown>>(member: MemberRow, method: stri
 const countStatements = () => d1.statements.filter((statement) => /SELECT (status, )?COUNT\(\*\)/.test(statement.sql));
 
 /**
- * The club's waiting work and overview numbers: 2 pending applications, 1 pending year request, 3 open reports (one
- * about the president's own post), 2 upcoming events, 1 open invite, 5 channels, and members by status.
- * 社团待处理事项与概况数字：2 个待审核入会申请、1 个待处理入学年份申请、3 条未处理投诉（其中一条针对主席本人的动态）、
- * 2 个即将开始的活动、1 个未使用的邀请、5 个频道，以及按状态区分的成员。
+ * 表白墙 waiting work, written by the author, the president and the three reporters: 4 pending posts (one by the
+ * president, one deleted by its author), and open reports on 3 items, from two members on the author's published post,
+ * one on the president's own post and one on the president's anonymous comment, plus a dismissed one.
+ * 表白墙的待处理事项，由作者、主席和三位投诉人写入：4 条待审核帖子（一条是主席的，一条已被作者删除），以及 3 条内容上的未处理投诉：
+ * 两位成员投诉作者已上墙的帖子，一条针对主席本人的帖子，一条针对主席的匿名评论，另有一条已驳回的投诉。
  */
-async function seedClub(db: SqliteD1 = d1, options: { reports?: boolean; invites?: boolean } = {}) {
+function seedWall(db: SqliteD1, president: MemberRow, author: MemberRow, reporters: MemberRow[]) {
+  const post = (id: string, by: MemberRow, status: string, hold: string | null, deleted = false) =>
+    db.rows(
+      `INSERT INTO wall_posts (id, author_id, client_id, body, theme, status, hold_reason, created_at, published_at, deleted_at)
+       VALUES (?, ?, ?, '表白内容', 'plum', ?, ?, ?, ?, ?)`,
+      id,
+      by.id,
+      `cid_${id}`,
+      status,
+      hold,
+      iso(-DAY),
+      status === 'published' ? iso(-DAY) : null,
+      deleted ? iso(-1000) : null,
+    );
+  post('wps_p1', author, 'pending', 'contact');
+  post('wps_p2', author, 'pending', 'review');
+  post('wps_p3', president, 'pending', 'review');
+  post('wps_p4', author, 'pending', 'review', true);
+  post('wps_pub', author, 'published', null);
+  post('wps_own', president, 'published', null);
+  db.rows(
+    "INSERT INTO wall_comments (id, post_id, author_id, client_id, anonymous, alias, body, created_at) VALUES ('wcm_1', 'wps_pub', ?, 'cid_wcm_1', 1, 1, '评论', ?)",
+    president.id,
+    iso(-DAY),
+  );
+  const report = (id: string, reporter: MemberRow, type: string, target: string, postId: string, status: string) =>
+    db.rows(
+      "INSERT INTO wall_reports (id, reporter_id, target_type, target_id, post_id, reason, snapshot, status, created_at) VALUES (?, ?, ?, ?, ?, 'spam', '内容', ?, ?)",
+      id,
+      reporter.id,
+      type,
+      target,
+      postId,
+      status,
+      iso(-1000),
+    );
+  report('wrp_1', reporters[0] as MemberRow, 'post', 'wps_pub', 'wps_pub', 'open');
+  report('wrp_2', reporters[1] as MemberRow, 'post', 'wps_pub', 'wps_pub', 'open');
+  report('wrp_3', reporters[0] as MemberRow, 'post', 'wps_own', 'wps_own', 'open');
+  report('wrp_4', reporters[1] as MemberRow, 'comment', 'wcm_1', 'wps_pub', 'open');
+  report('wrp_5', reporters[2] as MemberRow, 'post', 'wps_pub', 'wps_pub', 'dismissed');
+}
+
+/**
+ * The club's waiting work and overview numbers: 2 pending applications, 1 pending year request, 3 open reports (one
+ * about the president's own post), 2 upcoming events, 1 open invite, 5 channels, members by status, and the wall
+ * of seedWall.
+ * 社团待处理事项与概况数字：2 个待审核入会申请、1 个待处理入学年份申请、3 条未处理投诉（其中一条针对主席本人的动态）、
+ * 2 个即将开始的活动、1 个未使用的邀请、5 个频道、按状态区分的成员，以及 seedWall 的表白墙内容。
+ */
+async function seedClub(db: SqliteD1 = d1, options: { reports?: boolean; invites?: boolean; wall?: boolean } = {}) {
   const president = await addMember({ role: 'president', db });
   const author = await addMember({ db });
   await addMember({ status: 'disabled', db });
@@ -160,6 +211,7 @@ async function seedClub(db: SqliteD1 = d1, options: { reports?: boolean; invites
     report('rep_2', reporters[1] as MemberRow, author, 'open');
     report('rep_3', reporters[2] as MemberRow, president, 'open');
     report('rep_4', reporters[0] as MemberRow, president, 'dismissed');
+    if (options.wall !== false) seedWall(db, president, author, reporters);
   }
   return { president, author };
 }
@@ -198,7 +250,12 @@ describe.skipIf(!sqlite)('GET /admin/summary', () => {
     const result = await send<AdminSummaryResponse>(secretary, 'GET', '/summary');
     // Active: president, author, three reporters and the secretary.
     // 在用成员：主席、作者、三位投诉人和秘书长。
-    expect(result.json).toEqual({ sections: ['review', 'announcements'], counts: { pendingApplications: 2, announcementRecipients: 6 } });
+    // A moderator of the wall: every pending post and every reported item not written by them.
+    // 表白墙管理员：所有不是自己写的待审核帖子和被投诉内容。
+    expect(result.json).toEqual({
+      sections: ['review', 'announcements', 'wall'],
+      counts: { pendingApplications: 2, announcementRecipients: 6, pendingWallPosts: 3, openWallReports: 3 },
+    });
   });
 
   it('gives 主席 every count of their sections, leaving out reports about their own content', async () => {
@@ -206,7 +263,7 @@ describe.skipIf(!sqlite)('GET /admin/summary', () => {
     d1.statements.length = 0;
     const result = await send<AdminSummaryResponse>(president, 'GET', '/summary');
     expect(result.json).toEqual({
-      sections: ['review', 'members', 'channels', 'events', 'announcements', 'reports'],
+      sections: ['review', 'members', 'channels', 'events', 'announcements', 'reports', 'wall'],
       counts: {
         pendingApplications: 2,
         openReports: 2,
@@ -215,20 +272,24 @@ describe.skipIf(!sqlite)('GET /admin/summary', () => {
         channels: 5,
         upcomingEvents: 2,
         announcementRecipients: 5,
+        // Their own pending post, post and anonymous comment are left out, as in the wall queue.
+        // 与表白墙审核队列一样，不计入主席自己的待审核帖子、帖子和匿名评论。
+        pendingWallPosts: 2,
+        openWallReports: 1,
       },
     });
-    // One batch: applications, reports, members, channels and events.
-    // 一个批次：入会申请、投诉、成员、频道和活动。
-    expect(countStatements()).toHaveLength(5);
+    // One batch: applications, reports, members, channels, events and the two wall counts.
+    // 一个批次：入会申请、投诉、成员、频道、活动和两项表白墙计数。
+    expect(countStatements()).toHaveLength(7);
   });
 
-  it('gives the system admin all seven sections and all nine counts', async () => {
+  it('gives the system admin every section and every count', async () => {
     await seedClub();
     const admin = await addMember({ role: 'superadmin' });
     const result = await send<AdminSummaryResponse>(admin, 'GET', '/summary');
     expect(result.json.sections).toEqual([...ADMIN_SECTION_KEYS]);
     expect(Object.keys(result.json.counts).sort()).toEqual([...ADMIN_COUNT_KEYS].sort());
-    expect(result.json.counts).toMatchObject({ pendingYearRequests: 1, openInvites: 1, openReports: 3, activeMembers: 6 });
+    expect(result.json.counts).toMatchObject({ pendingYearRequests: 1, openInvites: 1, openReports: 3, activeMembers: 6, pendingWallPosts: 3, openWallReports: 3 });
   });
 
   it('follows the viewed role while a system admin tests another one', async () => {
@@ -237,8 +298,32 @@ describe.skipIf(!sqlite)('GET /admin/summary', () => {
     expect((await send<AdminSummaryResponse>(testing, 'GET', '/summary')).json).toEqual({ sections: ['events'], counts: { upcomingEvents: 2 } });
     const asSecretary = await addMember({ role: 'superadmin', acting: 'secretary_general' });
     const result = await send<AdminSummaryResponse>(asSecretary, 'GET', '/summary');
-    expect(result.json.sections).toEqual(['review', 'announcements']);
+    expect(result.json.sections).toEqual(['review', 'announcements', 'wall']);
     expect(result.json.counts).not.toHaveProperty('pendingYearRequests');
+    expect(result.json.counts).toMatchObject({ pendingWallPosts: 3, openWallReports: 3 });
+  });
+
+  it('leaves a signed comment the viewed role cannot act on out of openWallReports, as the wall queue does', async () => {
+    const { president, author } = await seedClub();
+    // A signed comment by the president, reported once: only the system admin may act on it.
+    // 主席的一条实名评论，被投诉一次：只有系统管理员可以处理。
+    d1.rows(
+      "INSERT INTO wall_comments (id, post_id, author_id, client_id, anonymous, alias, body, created_at) VALUES ('wcm_signed', 'wps_pub', ?, 'cid_wcm_signed', 0, NULL, '实名评论', ?)",
+      president.id,
+      iso(-DAY),
+    );
+    d1.rows(
+      "INSERT INTO wall_reports (id, reporter_id, target_type, target_id, post_id, reason, snapshot, status, created_at) VALUES ('wrp_signed', ?, 'comment', 'wcm_signed', 'wps_pub', 'spam', '内容', 'open', ?)",
+      author.id,
+      iso(-1000),
+    );
+    const wallReports = async (member: MemberRow) => (await send<AdminSummaryResponse>(member, 'GET', '/summary')).json.counts.openWallReports;
+    expect(await wallReports(await addMember({ role: 'head_publicity' }))).toBe(3);
+    expect(await wallReports(await addMember({ role: 'secretary_general' }))).toBe(3);
+    expect(await wallReports(await addMember({ role: 'superadmin' }))).toBe(4);
+    // The viewed role decides, not the real one.
+    // 以当前查看的身份为准，而不是真实身份。
+    expect(await wallReports(await addMember({ role: 'superadmin', acting: 'secretary_general' }))).toBe(3);
   });
 
   it('allows 60 requests a minute per member', async () => {
@@ -257,7 +342,7 @@ describe.skipIf(!sqlite)('loadAdminCounts', () => {
     before16.migrate({ to: 15 });
     try {
       await seedClub(before16, { reports: false });
-      const counts = await loadAdminCounts(before16.db, ADMIN_COUNT_KEYS, { viewerId: 'mem_none', now: iso(0) });
+      const counts = await loadAdminCounts(before16.db, ADMIN_COUNT_KEYS, { viewerId: 'mem_none', viewerRole: 'superadmin', now: iso(0) });
       expect(counts).toEqual({
         pendingApplications: 2,
         pendingYearRequests: 1,
@@ -268,9 +353,25 @@ describe.skipIf(!sqlite)('loadAdminCounts', () => {
         upcomingEvents: 2,
         openInvites: 1,
         announcementRecipients: 2,
+        pendingWallPosts: 0,
+        openWallReports: 0,
       });
     } finally {
       before16.close();
+    }
+  });
+
+  it('counts the wall as 0 before 0020', async () => {
+    // Before 0020 there are no wall tables; every other count still reads.
+    // 0020 之前没有表白墙的表；其他计数照常读取。
+    const before20 = createSqliteD1({ migrate: false });
+    before20.migrate({ to: 19 });
+    try {
+      await seedClub(before20, { wall: false });
+      const counts = await loadAdminCounts(before20.db, ['pendingWallPosts', 'openWallReports', 'openReports', 'channels'], { viewerId: 'mem_none', viewerRole: 'superadmin', now: iso(0) });
+      expect(counts).toEqual({ pendingWallPosts: 0, openWallReports: 0, openReports: 3, channels: 5 });
+    } finally {
+      before20.close();
     }
   });
 
@@ -279,7 +380,7 @@ describe.skipIf(!sqlite)('loadAdminCounts', () => {
     before10.migrate({ to: 9 });
     try {
       await seedClub(before10, { reports: false, invites: false });
-      const counts = await loadAdminCounts(before10.db, ['openInvites', 'openReports', 'pendingYearRequests'], { viewerId: 'mem_none', now: iso(0) });
+      const counts = await loadAdminCounts(before10.db, ['openInvites', 'openReports', 'pendingYearRequests'], { viewerId: 'mem_none', viewerRole: 'superadmin', now: iso(0) });
       expect(counts).toEqual({ openInvites: 0, openReports: 0, pendingYearRequests: 1 });
     } finally {
       before10.close();
@@ -289,14 +390,14 @@ describe.skipIf(!sqlite)('loadAdminCounts', () => {
   it('runs only the queries for the counts asked for, in one batch', async () => {
     await seedClub();
     d1.statements.length = 0;
-    expect(await loadAdminCounts(d1.db, ['disabledMembers'], { viewerId: 'x', now: iso(0) })).toEqual({ disabledMembers: 1 });
+    expect(await loadAdminCounts(d1.db, ['disabledMembers'], { viewerId: 'x', viewerRole: 'superadmin', now: iso(0) })).toEqual({ disabledMembers: 1 });
     expect(countStatements().map((statement) => statement.sql)).toEqual(['SELECT status, COUNT(*) AS n FROM members GROUP BY status']);
-    expect(await loadAdminCounts(d1.db, [], { viewerId: 'x', now: iso(0) })).toEqual({});
+    expect(await loadAdminCounts(d1.db, [], { viewerId: 'x', viewerRole: 'superadmin', now: iso(0) })).toEqual({});
   });
 
   it('passes on errors that are not about a missing table', async () => {
     const failing = { batch: async () => Promise.reject(new Error('D1_ERROR: database is locked')), prepare: d1.db.prepare.bind(d1.db) } as unknown as D1Database;
-    await expect(loadAdminCounts(failing, ['channels'], { viewerId: 'x', now: iso(0) })).rejects.toThrow('database is locked');
+    await expect(loadAdminCounts(failing, ['channels'], { viewerId: 'x', viewerRole: 'superadmin', now: iso(0) })).rejects.toThrow('database is locked');
   });
 });
 

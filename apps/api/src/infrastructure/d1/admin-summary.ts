@@ -1,6 +1,7 @@
-import type { AdminCountKey, AdminCounts } from '@utmmsc/shared';
+import type { AdminCountKey, AdminCounts, Role } from '@utmmsc/shared';
 import { isMissingSchemaError } from './channels';
 import { nowIso } from './time';
+import { WALL_PENDING_WHERE, wallReportedTargetsSql } from './wall-sql';
 
 /**
  * The counts behind GET /admin/summary: work waiting for someone (applications, year requests, open reports) and
@@ -12,6 +13,12 @@ export interface AdminCountContext {
   /** The member asking. Reports about their own content are left out, as in the report queue. */
   /** 发起请求的成员。与投诉队列一样，不计入针对其本人内容的投诉。 */
   viewerId: string;
+  /**
+   * The role the member views as. openWallReports leaves out signed comments whose signer the tier rule puts out of
+   * this role's reach, as the wall queue does.
+   * 成员当前查看所用的身份。与表白墙审核队列一样，openWallReports 不计入按档位规则该身份无权处理其署名者的实名评论。
+   */
+  viewerRole: Role;
   /** Events from this instant on count as upcoming; invites expiring after it are open. */
   /** 从此刻起开始的活动算作即将开始；在此之后才过期的邀请算作未使用。 */
   now: string;
@@ -66,6 +73,11 @@ const COUNT_QUERIES: readonly CountQuery[] = [
   single('channels', 'SELECT COUNT(*) AS n FROM channels'),
   single('upcomingEvents', 'SELECT COUNT(*) AS n FROM events WHERE starts_at >= ?', (context) => [context.now]),
   single('openInvites', 'SELECT COUNT(*) AS n FROM advisor_invites WHERE consumed_at IS NULL AND expires_at > ?', (context) => [context.now]),
+  // The same WHERE as the wall queue's pending and reports tabs, so a moderator's own content, and signed comments
+  // whose signer outranks them, are left out of both.
+  // 与表白墙审核队列的待审核和投诉标签使用同一 WHERE，因此管理员自己的内容，以及署名者职位不低于管理员的实名评论，在两处都不计入。
+  single('pendingWallPosts', `SELECT COUNT(*) AS n FROM wall_posts p WHERE ${WALL_PENDING_WHERE}`, (context) => [context.viewerId]),
+  single('openWallReports', `SELECT COUNT(*) AS n FROM (${wallReportedTargetsSql('?2')})`, (context) => [context.viewerId, context.viewerRole]),
 ];
 
 async function rowsAlone(query: CountQuery, db: D1Database, context: AdminCountContext): Promise<CountRow[]> {
@@ -78,16 +90,16 @@ async function rowsAlone(query: CountQuery, db: D1Database, context: AdminCountC
 }
 
 /**
- * The requested counts and nothing else. A database before the migration that adds a table (moment_reports in 0016,
- * advisor_invites in 0010) counts that table as 0: one missing table fails the whole batch, so the queries then run
- * one by one.
- * 只返回所请求的计数。数据库尚未执行添加某张表的迁移时（0016 的 moment_reports、0010 的 advisor_invites），该表计为 0：
+ * The requested counts and nothing else. A database before the migration that adds a table (wall_posts and
+ * wall_reports in 0020, moment_reports in 0016, advisor_invites in 0010) counts that table as 0: one missing table
+ * fails the whole batch, so the queries then run one by one.
+ * 只返回所请求的计数。数据库尚未执行添加某张表的迁移时（0020 的 wall_posts 和 wall_reports、0016 的 moment_reports、0010 的 advisor_invites），该表计为 0：
  * 一张表不存在会让整个批次失败，因此这时逐条执行查询。
  */
 export async function loadAdminCounts(
   db: D1Database,
   keys: readonly AdminCountKey[],
-  context: AdminCountContext = { viewerId: '', now: nowIso() },
+  context: AdminCountContext = { viewerId: '', viewerRole: 'student', now: nowIso() },
 ): Promise<AdminCounts> {
   const wanted = new Set(keys);
   const queries = COUNT_QUERIES.filter((query) => query.keys.some((key) => wanted.has(key)));

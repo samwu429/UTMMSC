@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createSqliteD1, migrationFiles, sqlite, type SqliteD1 } from './testing/sqlite-d1';
 
 /**
- * Migrations 0017 (timetable), 0018 (channel icons) and 0019 (stickers) on real SQLite: they apply on top of a
- * database that already has rows, keep those rows, and enforce what their tables promise. Store and route tests cover
- * the queries.
- * 迁移 0017（课表）、0018（频道图标）和 0019（表情）在真实 SQLite 上的检查：它们能在已有数据的数据库上执行、保留已有的行，
+ * Migrations 0017 (timetable), 0018 (channel icons), 0019 (stickers) and 0020 (wall) on real SQLite: they apply on top
+ * of a database that already has rows, keep those rows, and enforce what their tables promise. Store and route tests
+ * cover the queries.
+ * 迁移 0017（课表）、0018（频道图标）、0019（表情）和 0020（表白墙）在真实 SQLite 上的检查：它们能在已有数据的数据库上执行、保留已有的行，
  * 并保证表所承诺的约束。查询本身由各存储和接口的测试覆盖。
  */
 
@@ -306,6 +306,167 @@ describe.skipIf(!sqlite)('migration 0019 (stickers)', () => {
       const list = d1.explain({ sql: 'SELECT sticker_id FROM member_stickers WHERE member_id = ? ORDER BY position DESC', params: ['m1'] }).join('\n');
       expect(list).toMatch(/USING (COVERING )?INDEX member_stickers_order/);
       expect(list).not.toMatch(/TEMP B-TREE/);
+    });
+  });
+});
+
+describe.skipIf(!sqlite)('migration 0020 (wall)', () => {
+  const post = (d1: SqliteD1, id: string, authorId: string, fields: Record<string, unknown> = {}) => {
+    const row = { status: 'published', hold_reason: null, theme: 'plum', client_id: `cid_${id}`, ...fields };
+    d1.rows(
+      'INSERT INTO wall_posts (id, author_id, client_id, body, theme, status, hold_reason, created_at, published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      id,
+      authorId,
+      row.client_id,
+      '表白',
+      row.theme,
+      row.status,
+      row.hold_reason,
+      NOW,
+      row.status === 'published' ? NOW : null,
+    );
+  };
+  const comment = (d1: SqliteD1, id: string, postId: string, authorId: string, anonymous: number, alias: number | null, clientId = `cid_${id}`) =>
+    d1.rows(
+      'INSERT INTO wall_comments (id, post_id, author_id, client_id, anonymous, alias, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      id,
+      postId,
+      authorId,
+      clientId,
+      anonymous,
+      alias,
+      '评论',
+      NOW,
+    );
+
+  it('follows 0019 in order', () => {
+    const names = migrationFiles().map((migration) => migration.name);
+    expect(names.indexOf('0020_wall.sql')).toBe(names.indexOf('0019_stickers.sql') + 1);
+  });
+
+  it('applies on top of 0019, keeps the rows already there and turns wall pushes on', () => {
+    const d1 = createSqliteD1({ migrate: false });
+    try {
+      d1.migrate({ to: 19 });
+      member(d1, 'm1');
+      d1.rows("INSERT INTO notification_prefs (member_id, messages, events, preview, moments, timetable, updated_at) VALUES ('m1', 0, 1, 1, 0, 1, ?)", NOW);
+      d1.migrate({ from: 20 });
+      expect(d1.rows('SELECT messages, moments, timetable, wall FROM notification_prefs')).toEqual([{ messages: 0, moments: 0, timetable: 1, wall: 1 }]);
+      const tables = d1.rows<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'wall_%' ORDER BY name").map((row) => row.name);
+      expect(tables).toEqual(['wall_actions', 'wall_aliases', 'wall_comments', 'wall_likes', 'wall_mutes', 'wall_notices', 'wall_posts', 'wall_reports', 'wall_settings']);
+      for (const table of tables) expect(count(d1, `SELECT count(*) AS n FROM ${table}`)).toBe(0);
+    } finally {
+      d1.close();
+    }
+  });
+
+  describe('constraints', () => {
+    let d1: SqliteD1;
+
+    beforeEach(() => {
+      d1 = createSqliteD1();
+      member(d1, 'm1');
+      member(d1, 'm2');
+    });
+
+    afterEach(() => {
+      d1.close();
+    });
+
+    it('keeps posts to their themes and states, with one clientId per author', () => {
+      post(d1, 'wps_1', 'm1');
+      expect(d1.rows('SELECT auto_hidden, like_count, pinned_at, deleted_at FROM wall_posts')).toEqual([{ auto_hidden: 0, like_count: 0, pinned_at: null, deleted_at: null }]);
+      // The comment count is counted live, never stored, so it cannot drift from the comments shown.
+      // 评论数实时统计，从不保存，因此不会与显示的评论不一致。
+      expect(d1.rows("SELECT name FROM pragma_table_info('wall_posts') WHERE name = 'comment_count'")).toEqual([]);
+      expect(() => post(d1, 'wps_2', 'm1', { client_id: 'cid_wps_1' })).toThrow(/UNIQUE constraint/);
+      post(d1, 'wps_3', 'm2', { client_id: 'cid_wps_1' });
+      expect(() => post(d1, 'wps_4', 'm1', { theme: 'gold' })).toThrow(/CHECK constraint/);
+      expect(() => post(d1, 'wps_5', 'm1', { status: 'deleted' })).toThrow(/CHECK constraint/);
+      expect(() => post(d1, 'wps_6', 'm1', { status: 'pending', hold_reason: 'spam' })).toThrow(/CHECK constraint/);
+      expect(() => post(d1, 'wps_7', 'nobody')).toThrow(/FOREIGN KEY constraint/);
+      expect(() => d1.rows("UPDATE wall_posts SET like_count = -1 WHERE id = 'wps_1'")).toThrow(/CHECK constraint/);
+    });
+
+    it('gives an anonymous comment an alias and a signed one none, with one alias number per post', () => {
+      post(d1, 'wps_1', 'm1');
+      comment(d1, 'wcm_1', 'wps_1', 'm2', 1, 1);
+      comment(d1, 'wcm_2', 'wps_1', 'm2', 0, null);
+      expect(() => comment(d1, 'wcm_3', 'wps_1', 'm2', 1, null)).toThrow(/CHECK constraint/);
+      expect(() => comment(d1, 'wcm_4', 'wps_1', 'm2', 0, 2)).toThrow(/CHECK constraint/);
+      expect(() => comment(d1, 'wcm_5', 'wps_1', 'm2', 1, 1, 'cid_wcm_1')).toThrow(/UNIQUE constraint/);
+      d1.rows("INSERT INTO wall_aliases (post_id, member_id, alias) VALUES ('wps_1', 'm1', 0), ('wps_1', 'm2', 1)");
+      expect(() => d1.rows("INSERT INTO wall_aliases (post_id, member_id, alias) VALUES ('wps_1', 'm2', 2)")).toThrow(/UNIQUE constraint/);
+      member(d1, 'm3');
+      expect(() => d1.rows("INSERT INTO wall_aliases (post_id, member_id, alias) VALUES ('wps_1', 'm3', 1)")).toThrow(/UNIQUE constraint/);
+    });
+
+    it('keeps one open report per member and item, and one like notice per liker and post', () => {
+      post(d1, 'wps_1', 'm1');
+      const report = (id: string, status = 'open') =>
+        d1.rows(
+          "INSERT INTO wall_reports (id, reporter_id, target_type, target_id, post_id, reason, snapshot, status, created_at) VALUES (?, 'm2', 'post', 'wps_1', 'wps_1', 'spam', '表白', ?, ?)",
+          id,
+          status,
+          NOW,
+        );
+      report('wrp_1');
+      expect(() => report('wrp_2')).toThrow(/UNIQUE constraint/);
+      report('wrp_3', 'dismissed');
+      d1.rows("UPDATE wall_reports SET status = 'upheld' WHERE id = 'wrp_1'");
+      report('wrp_4');
+      expect(() => report('wrp_5', 'closed')).toThrow(/CHECK constraint/);
+      const like = (id: string) =>
+        d1.rows("INSERT INTO wall_notices (id, recipient_id, kind, post_id, actor_id, created_at) VALUES (?, 'm1', 'like', 'wps_1', 'm2', ?)", id, NOW);
+      like('wnt_1');
+      expect(() => like('wnt_2')).toThrow(/UNIQUE constraint/);
+      expect(() => d1.rows("INSERT INTO wall_notices (id, recipient_id, kind, created_at) VALUES ('wnt_3', 'm1', 'poke', ?)", NOW)).toThrow(/CHECK constraint/);
+      // Only a hidden notice may be marked automatic, and then it carries no reason.
+      // 只有 hidden 消息可以标为自动隐藏，此时不带理由。
+      const hidden = (id: string, kind: string, text: string | null) =>
+        d1.rows("INSERT INTO wall_notices (id, recipient_id, kind, post_id, text, auto_hidden, created_at) VALUES (?, 'm1', ?, 'wps_1', ?, 1, ?)", id, kind, text, NOW);
+      hidden('wnt_4', 'hidden', null);
+      expect(d1.rows("SELECT auto_hidden FROM wall_notices WHERE id = 'wnt_1'")).toEqual([{ auto_hidden: 0 }]);
+      expect(() => hidden('wnt_5', 'hidden', '多人投诉')).toThrow(/CHECK constraint/);
+      expect(() => hidden('wnt_6', 'restored', null)).toThrow(/CHECK constraint/);
+    });
+
+    it('logs only the known actions and keeps the review switch to off or all', () => {
+      expect(() => d1.rows("INSERT INTO wall_actions (id, actor_id, action, created_at) VALUES ('wac_1', 'm1', 'delete_post', ?)", NOW)).toThrow(/CHECK constraint/);
+      d1.rows("INSERT INTO wall_actions (id, actor_id, action, created_at) VALUES ('wac_2', NULL, 'auto_hide', ?)", NOW);
+      d1.rows("INSERT INTO wall_settings (key, value, updated_by, updated_at) VALUES ('review_mode', 'all', 'm1', ?)", NOW);
+      expect(() => d1.rows("UPDATE wall_settings SET value = 'some'")).toThrow(/CHECK constraint/);
+      expect(() => d1.rows("INSERT INTO wall_settings (key, value, updated_at) VALUES ('other', 'x', ?)", NOW)).toThrow(/CHECK constraint/);
+    });
+
+    it('cascades a member delete to their wall content and keeps the log without the officer', () => {
+      post(d1, 'wps_1', 'm1');
+      post(d1, 'wps_2', 'm2');
+      comment(d1, 'wcm_1', 'wps_2', 'm1', 1, 1);
+      d1.rows("INSERT INTO wall_likes (post_id, member_id, created_at) VALUES ('wps_2', 'm1', ?)", NOW);
+      d1.rows("INSERT INTO wall_actions (id, actor_id, action, target_type, target_id, post_id, excerpt, created_at) VALUES ('wac_1', 'm1', 'hide_post', 'post', 'wps_2', 'wps_2', '表白', ?)", NOW);
+      d1.rows("DELETE FROM members WHERE id = 'm1'");
+      expect(d1.rows('SELECT id FROM wall_posts')).toEqual([{ id: 'wps_2' }]);
+      expect(count(d1, 'SELECT count(*) AS n FROM wall_comments')).toBe(0);
+      expect(count(d1, 'SELECT count(*) AS n FROM wall_likes')).toBe(0);
+      expect(d1.rows('SELECT id, actor_id FROM wall_actions')).toEqual([{ id: 'wac_1', actor_id: null }]);
+    });
+
+    it('walks the feed, the inbox and the log by their indexes', () => {
+      const feed = d1
+        .explain({
+          sql: "SELECT id FROM wall_posts WHERE status = 'published' AND deleted_at IS NULL AND pinned_at IS NULL ORDER BY published_at DESC, id DESC LIMIT 21",
+          params: [],
+        })
+        .join('\n');
+      expect(feed).toMatch(/USING INDEX wall_posts_feed/);
+      expect(feed).not.toMatch(/TEMP B-TREE/);
+      const inbox = d1.explain({ sql: 'SELECT id FROM wall_notices WHERE recipient_id = ? ORDER BY created_at DESC, id DESC LIMIT 31', params: ['m1'] }).join('\n');
+      expect(inbox).toMatch(/USING (COVERING )?INDEX wall_notices_inbox/);
+      expect(inbox).not.toMatch(/TEMP B-TREE/);
+      const log = d1.explain({ sql: 'SELECT id FROM wall_actions ORDER BY created_at DESC, id DESC LIMIT 31', params: [] }).join('\n');
+      expect(log).toMatch(/wall_actions_log/);
+      expect(log).not.toMatch(/TEMP B-TREE/);
     });
   });
 });

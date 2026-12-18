@@ -8,8 +8,9 @@
  * 每个操作仍以服务端为准。
  */
 import { hasPermission, type Role } from '../identity/roles';
+import { canModerateWall, canReadWallLog } from '../wall/rules';
 
-export const ADMIN_SECTION_KEYS = ['review', 'members', 'advisors', 'channels', 'events', 'announcements', 'reports'] as const;
+export const ADMIN_SECTION_KEYS = ['review', 'members', 'advisors', 'channels', 'events', 'announcements', 'reports', 'wall'] as const;
 export type AdminSectionKey = (typeof ADMIN_SECTION_KEYS)[number];
 
 /** Sidebar groups: 成员 People, 内容 Content, 安全 Safety. The overview sits above them. */
@@ -33,6 +34,8 @@ export const ADMIN_COUNT_KEYS = [
   'upcomingEvents',
   'openInvites',
   'announcementRecipients',
+  'pendingWallPosts',
+  'openWallReports',
 ] as const;
 export type AdminCountKey = (typeof ADMIN_COUNT_KEYS)[number];
 export type AdminCounts = Partial<Record<AdminCountKey, number>>;
@@ -60,6 +63,7 @@ export const ADMIN_SECTIONS: readonly AdminSectionInfo[] = [
   { key: 'events', group: 'content', zh: '活动', en: 'Events', path: '/admin/events', badge: [] },
   { key: 'announcements', group: 'content', zh: '公告', en: 'Announcements', path: '/admin/announcements', badge: [] },
   { key: 'reports', group: 'safety', zh: '动态投诉', en: 'Update reports', path: '/admin/reports', badge: ['openReports'] },
+  { key: 'wall', group: 'safety', zh: '表白墙', en: 'Confession wall', path: '/admin/wall', badge: ['pendingWallPosts', 'openWallReports'] },
 ];
 
 /** 入会申请: anyone who approves members. */
@@ -84,6 +88,9 @@ const SECTION_ACCESS: Record<AdminSectionKey, (role: Role) => boolean> = {
   // The club's content moderation permission, the same one that moderates channels.
   // 社团的内容管理权限，与管理频道发言的权限相同。
   reports: (role) => hasPermission(role, 'chat.moderate'),
+  // Moderators work the queue; the audit vice president opens it only to read 操作记录.
+  // 管理员处理审核与投诉；监督审计副主席打开它只为查看「操作记录」。
+  wall: (role) => canModerateWall(role) || canReadWallLog(role),
 };
 
 export function canUseAdminSection(role: Role, key: AdminSectionKey): boolean {
@@ -112,6 +119,8 @@ const COUNT_ACCESS: Record<AdminCountKey, (role: Role) => boolean> = {
   upcomingEvents: SECTION_ACCESS.events,
   openInvites: SECTION_ACCESS.advisors,
   announcementRecipients: SECTION_ACCESS.announcements,
+  pendingWallPosts: canModerateWall,
+  openWallReports: canModerateWall,
 };
 
 /** The counts GET /admin/summary may return to a role: only those of sections it can use. */

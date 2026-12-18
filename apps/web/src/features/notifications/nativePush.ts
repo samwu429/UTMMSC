@@ -74,12 +74,12 @@ let channelsMade = false;
 /**
  * The channels the server names. Creating an existing channel again only updates its name, so the
  * names follow the app language. The app itself creates only messages and events at first launch, so
- * moments and timetable, added later, exist once the web has run this; until then Firebase shows their
+ * moments, timetable and wall, added later, exist once the web has run this; until then Firebase shows their
  * pushes on messages, the default channel in the app's manifest. Timetable reminders are time-critical
- * (a class starts in minutes), so they pop up like events.
+ * (a class starts in minutes), so they pop up like events; 表白墙 is as calm as 好友动态.
  * 服务器使用的通知渠道。重复创建已有渠道只会更新名称，因此名称会随应用语言变化。App 首次启动时只自行创建 messages 和 events，
- * 后来加入的 moments 和 timetable 要等网页执行这里之后才存在；在那之前，Firebase 把它们的推送显示在 App 清单中的默认渠道 messages 上。
- * 课表提醒有时效（几分钟后就上课），所以和活动一样弹出横幅。
+ * 后来加入的 moments、timetable 和 wall 要等网页执行这里之后才存在；在那之前，Firebase 把它们的推送显示在 App 清单中的默认渠道
+ * messages 上。课表提醒有时效（几分钟后就上课），所以和活动一样弹出横幅；表白墙与好友动态一样安静。
  */
 export async function ensureNativeChannels(): Promise<void> {
   if (channelsMade) return;
@@ -98,6 +98,13 @@ export async function ensureNativeChannels(): Promise<void> {
     name: tr('课表提醒', 'Timetable reminders'),
     description: tr('上课前和作业截止前提醒，时间在课表里设置', 'Before classes and deadlines; set the times in your timetable'),
     importance: 4,
+    vibration: true,
+  });
+  await push.createChannel({
+    id: 'wall',
+    name: tr('表白墙', 'Confession wall'),
+    description: tr('有人评论、回复你，或你的表白审核有结果时通知', 'When someone comments on or replies to you, or your confession is reviewed'),
+    importance: 3,
     vibration: true,
   });
   channelsMade = true;
@@ -260,6 +267,9 @@ export interface ChannelIssues {
   /** Optional like moments. */
   /** 与 moments 一样可选。 */
   timetable?: ChannelIssue | null;
+  /** Optional like moments. */
+  /** 与 moments 一样可选。 */
+  wall?: ChannelIssue | null;
 }
 
 export function channelIssue(importance: number | undefined): ChannelIssue | null {
@@ -281,6 +291,7 @@ export async function nativeChannelIssues(): Promise<ChannelIssues | null> {
       events: channelIssue(importance('events')),
       moments: channelIssue(importance('moments')),
       timetable: channelIssue(importance('timetable')),
+      wall: channelIssue(importance('wall')),
     };
   } catch {
     return null;

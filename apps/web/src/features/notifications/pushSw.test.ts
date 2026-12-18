@@ -21,10 +21,12 @@ interface ShownNotice {
 
 /**
  * Loads push-sw.js against a fake worker scope with these windows open, delivers one push (null for a push with no
- * data), and returns the notices it showed.
+ * data), and returns the notices it showed. Messages the worker posted to the windows, other than its question
+ * where they are, go to `posted` when given.
  * 在一个模拟的 Service Worker 环境中加载 push-sw.js，打开这些窗口，送达一条推送（null 表示没有数据的推送），并返回它显示的通知。
+ * 传入 `posted` 时，Service Worker 发给窗口的消息（询问位置的除外）会记录在其中。
  */
-async function deliverNotices(payload: Record<string, unknown> | null, windows: FakeWindow[] = []): Promise<ShownNotice[]> {
+async function deliverNotices(payload: Record<string, unknown> | null, windows: FakeWindow[] = [], posted?: unknown[]): Promise<ShownNotice[]> {
   const shown: ShownNotice[] = [];
   const listeners = new Map<string, (event: unknown) => void>();
   const clients = windows.map((window) => ({
@@ -33,6 +35,7 @@ async function deliverNotices(payload: Record<string, unknown> | null, windows: 
     visibilityState: 'visible',
     postMessage(message: { type?: string }, ports?: MessagePort[]) {
       if (message.type === 'utmmsc:where') ports?.[0]?.postMessage(SCOPE + window.at.replace(/^\//, ''));
+      else posted?.push(message);
     },
   }));
   const scope = {
@@ -97,6 +100,47 @@ describe('push-sw moments pushes', () => {
   });
 });
 
+const WALL_COMMENT = {
+  title: '表白墙',
+  body: '有人评论了你的表白：加油',
+  tag: 'wall:wp_1',
+  url: `${SCOPE}discover/wall/wp_1?comment=wc_1`,
+  kind: 'wall',
+  postId: 'wp_1',
+};
+
+describe('push-sw wall pushes', () => {
+  it('stays quiet while the confession it is about is open, which shows the comment itself', async () => {
+    expect(await deliver(WALL_COMMENT, [{ at: '/discover/wall/wp_1' }])).toEqual([]);
+    expect(await deliver(WALL_COMMENT, [{ at: '/discover/wall/wp_1/' }])).toEqual([]);
+    expect(await deliver(WALL_COMMENT, [{ at: '/discover/wall/wp_1?comment=wc_0' }])).toEqual([]);
+  });
+
+  it('still shows the notice on the wall, 我的表白, 消息, another confession, or in the background', async () => {
+    for (const at of ['/discover/wall', '/discover/wall/mine', '/discover/wall/notices', '/discover/wall/new', '/discover/wall/wp_2', '/discover']) {
+      expect(await deliver(WALL_COMMENT, [{ at }])).toEqual([WALL_COMMENT.title]);
+    }
+    expect(await deliver(WALL_COMMENT, [{ at: '/discover/wall/wp_1', focused: false }])).toEqual([WALL_COMMENT.title]);
+    expect(await deliver({ ...WALL_COMMENT, postId: null }, [{ at: '/discover/wall/wp_1' }])).toEqual([WALL_COMMENT.title]);
+  });
+
+  it('alerts again under the post tag and opens the confession at the comment', async () => {
+    expect(await only(WALL_COMMENT)).toMatchObject({ options: { tag: 'wall:wp_1', renotify: true, silent: false, data: { url: WALL_COMMENT.url, kind: 'wall' } } });
+  });
+
+  it('tells every open window, shown or not, so the badge catches up', async () => {
+    const posted: unknown[] = [];
+    await deliverNotices(WALL_COMMENT, [{ at: '/discover/wall/wp_1' }, { at: '/chat', focused: false }], posted);
+    expect(posted).toEqual([
+      { type: 'utmmsc:wall', kind: 'wall', postId: 'wp_1' },
+      { type: 'utmmsc:wall', kind: 'wall', postId: 'wp_1' },
+    ]);
+    const quiet: unknown[] = [];
+    await deliverNotices(COMMENT, [{ at: '/chat' }], quiet);
+    expect(quiet).not.toContainEqual(expect.objectContaining({ type: 'utmmsc:wall' }));
+  });
+});
+
 describe('push-sw timetable reminders', () => {
   it('alerts again for the next class and a nearer deadline under the same tag', async () => {
     expect(await only(CLASS)).toMatchObject({ title: CLASS.title, options: { tag: 'tt:class', renotify: true, silent: false } });
@@ -123,6 +167,7 @@ describe('push-sw alerting', () => {
     expect(await renotify('moment')).toBe(true);
     expect(await renotify('class')).toBe(true);
     expect(await renotify('assignment')).toBe(true);
+    expect(await renotify('wall')).toBe(true);
     expect(await renotify('recall')).toBe(false);
     expect(await renotify('moment_recall')).toBe(false);
     expect(await renotify('event')).toBe(false);

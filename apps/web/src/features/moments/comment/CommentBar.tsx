@@ -29,6 +29,7 @@ import {
   targetDraftKey,
   useCommentBarState,
   writeCommentDraft,
+  type CommentBarFeature,
   type CommentTarget,
 } from './useCommentBar';
 
@@ -76,7 +77,8 @@ function personName(person: MomentPerson, tr: Translate): string {
   return person.displayName.trim() || tr('成员', 'Member');
 }
 
-function placeholderFor(target: CommentTarget, tr: Translate): string {
+function placeholderFor(target: CommentTarget, tr: Translate, feature: CommentBarFeature | undefined): string {
+  if (feature) return feature.placeholder(target, tr);
   if (target.replyTo) {
     const name = personName(target.replyTo.person, tr);
     return target.clubWide ? tr(`回复 ${name}（全社团可见）`, `Reply to ${name} (whole club can see)`) : tr(`回复 ${name}`, `Reply to ${name}`);
@@ -84,8 +86,18 @@ function placeholderFor(target: CommentTarget, tr: Translate): string {
   return target.clubWide ? tr('评论（全社团可见）', 'Comment (whole club can see)') : tr('评论', 'Comment');
 }
 
-function capComment(text: string): string {
-  return Array.from(text).slice(0, MOMENT_COMMENT_MAX).join('');
+function capComment(text: string, max: number): string {
+  return Array.from(text).slice(0, max).join('');
+}
+
+/** The feature's limit, or 好友动态's when the bar is its own. */
+/** 功能自己的字数上限；评论栏属于好友动态时使用好友动态的上限。 */
+function limitOf(feature: CommentBarFeature | undefined): number {
+  return feature?.maxLength ?? MOMENT_COMMENT_MAX;
+}
+
+function normalizeFor(feature: CommentBarFeature | undefined, text: string): string {
+  return feature ? feature.normalize(text) : normalizeMomentComment(text);
 }
 
 function keepFocus(event: SyntheticEvent) {
@@ -124,6 +136,9 @@ export interface CommentBarProps {
   /** The top safe area in px, measured by the host. */
   /** 顶部安全区的像素高度，由外层测量。 */
   safeTop: () => number;
+  /** Another feature borrowing the bar; see CommentBarFeature. */
+  /** 借用评论栏的其他功能；见 CommentBarFeature。 */
+  feature?: CommentBarFeature;
 }
 
 /**
@@ -134,8 +149,11 @@ export interface CommentBarProps {
  * 微信式评论栏：[文字][表情][发送]，单行文字最多折成四行，回车发送。它在点击中打开、键盘随之弹出；键盘稳定后让目标位于评论栏上方
  * 8px；表情面板以相同高度取代键盘；滚动页面、点击外部、Escape、返回或收起键盘时关闭，草稿保留。由 CommentBarHost 渲染在其固定层的底部。
  */
-export function CommentBar({ headerHeight, safeTop }: CommentBarProps) {
+export function CommentBar({ headerHeight, safeTop, feature }: CommentBarProps) {
   const tr = useTr();
+  // Read by the event handlers, which outlive the render that made them.
+  // 供事件处理函数读取，它们的生命周期长于创建它们的那次渲染。
+  const featureRef = useRef(feature);
   const barRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [target, setTarget] = useState<CommentTarget | null>(null);
@@ -169,11 +187,16 @@ export function CommentBar({ headerHeight, safeTop }: CommentBarProps) {
   const actionsRef = useRef<Actions | null>(null);
 
   const open = target !== null;
-  const sendable = normalizeMomentComment(text).length > 0;
+  const sendable = normalizeFor(feature, text).length > 0;
 
   useLayoutEffect(() => {
     panelHeightRef.current = panelHeight;
+    featureRef.current = feature;
   });
+
+  function draftKeyOf(current: CommentTarget): string {
+    return targetDraftKey(current, featureRef.current?.draftScope);
+  }
 
   useAutoGrow(textareaRef, text, { maxLines: 4, active: open });
 
@@ -248,7 +271,7 @@ export function CommentBar({ headerHeight, safeTop }: CommentBarProps) {
     }
     setText(next);
     const current = targetRef.current;
-    if (current) writeCommentDraft(targetDraftKey(current), next);
+    if (current) writeCommentDraft(draftKeyOf(current), next);
   }
 
   function openFor(next: CommentTarget) {
@@ -261,8 +284,8 @@ export function CommentBar({ headerHeight, safeTop }: CommentBarProps) {
     }
     cancelInsetHold();
     const fromPanel = panelRef.current !== 'none';
-    const draft = readCommentDraft(targetDraftKey(next));
-    const placeholder = placeholderFor(next, tr);
+    const draft = readCommentDraft(draftKeyOf(next));
+    const placeholder = placeholderFor(next, tr, featureRef.current);
     // Written straight to the DOM before focusing, so the textarea is on screen, labelled and holding the draft
     // while the keyboard comes up inside this tap; the render that follows writes the same values.
     // 在聚焦之前直接写入 DOM，使输入框在这次点击中键盘弹出时已经在屏幕上、带有标签并装着草稿；随后的渲染写入的是相同的值。
@@ -459,7 +482,8 @@ export function CommentBar({ headerHeight, safeTop }: CommentBarProps) {
   }, [handoff]);
 
   function notifyTooLong() {
-    toast(tr(`评论不能超过 ${MOMENT_COMMENT_MAX} 字`, `Comments can be ${MOMENT_COMMENT_MAX} characters at most.`));
+    const limit = limitOf(featureRef.current);
+    toast(tr(`评论不能超过 ${limit} 字`, `Comments can be ${limit} characters at most.`));
   }
 
   function readSelection(): TextSelection {
@@ -488,8 +512,9 @@ export function CommentBar({ headerHeight, safeTop }: CommentBarProps) {
   function capToLimit(element: HTMLTextAreaElement, value: string, adjusted: boolean) {
     let next = value;
     let caret: number | null = adjusted ? element.selectionStart : null;
-    if (momentTextLength(next) > MOMENT_COMMENT_MAX) {
-      next = capComment(next);
+    const limit = limitOf(featureRef.current);
+    if (momentTextLength(next) > limit) {
+      next = capComment(next, limit);
       caret = Math.min(element.selectionStart, next.length);
       notifyTooLong();
     }
@@ -511,10 +536,15 @@ export function CommentBar({ headerHeight, safeTop }: CommentBarProps) {
   function send() {
     const current = targetRef.current;
     const value = textRef.current;
-    if (!current || !normalizeMomentComment(value)) return;
+    const borrowed = featureRef.current;
+    if (!current || !normalizeFor(borrowed, value)) return;
     // Sent first: if the store refuses, the text is still here to try again. The store announces 评论已发送.
     // 先发送：如果 store 拒绝，文字仍留在这里，可以再试一次。「评论已发送」由 store 播报。
-    useFeedStore.getState().sendComment({ postId: current.postId, text: value, replyTo: current.replyTo });
+    // A feature that answers false refused before sending, and the text stays in the bar to be edited.
+    // 功能返回 false 表示在发送前就拒绝了，文字留在评论栏中以便修改。
+    if (borrowed) {
+      if (borrowed.send(current, value) === false) return;
+    } else useFeedStore.getState().sendComment({ postId: current.postId, text: value, replyTo: current.replyTo });
     applyText('', 0);
     closeBar(true);
   }
@@ -587,7 +617,7 @@ export function CommentBar({ headerHeight, safeTop }: CommentBarProps) {
     const { start, end } = readSelection();
     const value = textRef.current;
     const next = value.slice(0, start) + emoji + value.slice(end);
-    if (momentTextLength(next) > MOMENT_COMMENT_MAX) {
+    if (momentTextLength(next) > limitOf(featureRef.current)) {
       notifyTooLong();
       return;
     }
@@ -605,18 +635,19 @@ export function CommentBar({ headerHeight, safeTop }: CommentBarProps) {
   function dropReply() {
     const current = targetRef.current;
     if (!current?.replyTo) return;
-    writeCommentDraft(targetDraftKey(current), '');
+    writeCommentDraft(draftKeyOf(current), '');
     const next: CommentTarget = { ...current, replyTo: null };
     targetRef.current = next;
-    writeCommentDraft(targetDraftKey(next), textRef.current);
+    writeCommentDraft(draftKeyOf(next), textRef.current);
     setTarget(next);
     useCommentBarState.setState({ target: next });
   }
 
   const holding = open && panel === 'none' && handoff;
   const panelBox = { height: besideKeyboard(panelHeight) };
-  const placeholder = target ? placeholderFor(target, tr) : tr('评论', 'Comment');
+  const placeholder = target ? placeholderFor(target, tr, feature) : tr('评论', 'Comment');
   const replyName = target?.replyTo ? personName(target.replyTo.person, tr) : null;
+  const accessory = target && feature?.accessory ? feature.accessory(target) : null;
   const transition = reduced ? 'none' : `transform ${SLIDE_MS}ms ${EASE}, opacity ${SLIDE_MS}ms ${EASE}`;
 
   return (
@@ -636,20 +667,27 @@ export function CommentBar({ headerHeight, safeTop }: CommentBarProps) {
       }}
     >
       <div className="mx-auto w-full max-w-2xl">
-        {replyName ? (
+        {replyName || accessory ? (
           <div className="flex items-center gap-2 pl-3 pr-1.5 pt-1.5 text-[13px] leading-snug text-wx-meta">
-            <span className="min-w-0 flex-1 truncate">{tr(`回复 ${replyName}`, `Reply to ${replyName}`)}</span>
-            <button
-              type="button"
-              tabIndex={open ? 0 : -1}
-              onPointerDown={keepFocus}
-              onMouseDown={keepFocus}
-              onClick={dropReply}
-              aria-label={tr('取消回复', 'Cancel reply')}
-              className="-my-3 flex h-11 w-11 shrink-0 items-center justify-center text-[#B2B2B2] active:opacity-60"
-            >
-              <CloseCircleIcon className="h-4 w-4" />
-            </button>
+            {/* A borrowing feature's control, such as 匿名 / 实名; 好友动态 has none, so its row is unchanged. */}
+            {/* 借用评论栏的功能自己的控件，例如「匿名 / 实名」；好友动态没有，所以它的这一行保持不变。 */}
+            {accessory}
+            {replyName ? (
+              <>
+                <span className="min-w-0 flex-1 truncate">{tr(`回复 ${replyName}`, `Reply to ${replyName}`)}</span>
+                <button
+                  type="button"
+                  tabIndex={open ? 0 : -1}
+                  onPointerDown={keepFocus}
+                  onMouseDown={keepFocus}
+                  onClick={dropReply}
+                  aria-label={tr('取消回复', 'Cancel reply')}
+                  className="-my-3 flex h-11 w-11 shrink-0 items-center justify-center text-[#B2B2B2] active:opacity-60"
+                >
+                  <CloseCircleIcon className="h-4 w-4" />
+                </button>
+              </>
+            ) : null}
           </div>
         ) : null}
         <div className="flex items-end gap-0.5 py-2 pl-2.5 pr-1.5">

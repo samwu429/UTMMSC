@@ -32,6 +32,11 @@ import {
   SettingsPage,
   StickersPage,
   TimetablePage,
+  WallComposerPage,
+  WallDetailPage,
+  WallMinePage,
+  WallNoticesPage,
+  WallPage,
   preloadLikelyPages,
 } from './pages';
 import { PageBoundary, PageFallback } from './RouteFallback';
@@ -120,6 +125,13 @@ function AppRoutes() {
             <Route path="/discover/feed/notices" element={<MomentNoticesPage />} />
             <Route path="/discover/feed/member/:memberId" element={<MemberMomentsPage />} />
             <Route path="/discover/feed/settings" element={<MomentSettingsPage />} />
+            {/* 表白墙 too scrolls the document and has its own bars, so it sits outside the shell. */}
+            {/* 表白墙同样由文档滚动并有自己的栏，因此位于外壳之外。 */}
+            <Route path="/discover/wall" element={<WallPage />} />
+            <Route path="/discover/wall/new" element={<WallComposerPage />} />
+            <Route path="/discover/wall/mine" element={<WallMinePage />} />
+            <Route path="/discover/wall/notices" element={<WallNoticesPage />} />
+            <Route path="/discover/wall/:id" element={<WallDetailPage />} />
             {/* The timetable has its own header and no tab bar; /timetable/due is its 作业 tab. */}
             {/* 课表有自己的标题栏，没有标签栏；/timetable/due 是它的「作业」标签。 */}
             <Route path="/timetable/*" element={<TimetablePage />} />

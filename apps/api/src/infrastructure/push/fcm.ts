@@ -1,5 +1,5 @@
-import type { PushPayload } from '@utmmsc/shared';
 import { bytesToBase64Url, utf8ToBytes } from '../../domain/crypto/encoding';
+import type { PushPayload } from '@utmmsc/shared';
 import type { DeliveryJob, DeliveryOptions, DeliveryOutcome } from './types';
 
 export const FCM_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging';
@@ -173,6 +173,9 @@ export async function fcmAccessToken(account: ServiceAccount, now: number = Date
  * becomes a data field.
  * 课表提醒使用 timetable 渠道和高优先级，并按 tag 合并：离线的手机只会收到一条仍然有效的上课通知，而不是一串过时的通知。
  * ttlSeconds 只是投递提示，从不放进 data。
+ *
+ * 表白墙 activity goes to its own wall channel at normal priority, collapsing by post like friend updates.
+ * 表白墙的互动通知使用单独的 wall 渠道和普通优先级，并像好友动态一样按帖子合并。
  */
 export function buildFcmMessage(token: string, payload: PushPayload, options: DeliveryOptions): Record<string, unknown> {
   const data: Record<string, string> = { url: payload.url, kind: payload.kind, tag: payload.tag };
@@ -181,22 +184,24 @@ export function buildFcmMessage(token: string, payload: PushPayload, options: De
   if (payload.postId) data.postId = payload.postId;
   const chat = payload.kind === 'message' || payload.kind === 'recall';
   const moment = payload.kind === 'moment' || payload.kind === 'moment_recall';
+  const wall = payload.kind === 'wall';
   const timetable = payload.kind === 'class' || payload.kind === 'assignment';
   const alerts = payload.kind !== 'moment_recall';
+  const quiet = moment || wall;
   return {
     message: {
       token,
       notification: { title: payload.title, body: payload.body },
       android: {
-        priority: moment ? 'NORMAL' : 'HIGH',
+        priority: quiet ? 'NORMAL' : 'HIGH',
         ttl: `${options.ttl}s`,
-        ...(chat || moment || timetable ? { collapse_key: payload.tag } : {}),
+        ...(chat || quiet || timetable ? { collapse_key: payload.tag } : {}),
         notification: {
-          channel_id: moment ? 'moments' : timetable ? 'timetable' : payload.kind === 'event' ? 'events' : 'messages',
+          channel_id: moment ? 'moments' : wall ? 'wall' : timetable ? 'timetable' : payload.kind === 'event' ? 'events' : 'messages',
           tag: payload.tag,
           icon: ANDROID_NOTIFICATION_ICON,
           color: ANDROID_NOTIFICATION_COLOR,
-          notification_priority: moment ? 'PRIORITY_DEFAULT' : 'PRIORITY_HIGH',
+          notification_priority: quiet ? 'PRIORITY_DEFAULT' : 'PRIORITY_HIGH',
           default_sound: alerts,
           default_vibrate_timings: alerts,
         },

@@ -6,6 +6,7 @@ import { adminApi } from '../../features/admin/api';
 import { UnreadDot } from '../../features/chat/components/UnreadDot';
 import { showDot, totalUnread, useOverviewStore } from '../../features/chat/state/overviewStore';
 import { useMomentsBadge, useMomentsBadgeSync } from '../../features/moments/state/badgeStore';
+import { useWallBadge, useWallBadgeSync } from '../../features/wall/state/badgeStore';
 import { AppUpdateBanner } from '../../shared/native/AppUpdateBanner';
 import { useSessionStore } from '../../shared/session/store';
 
@@ -111,9 +112,9 @@ function SideTab({ item }: { item: NavItem }) {
 }
 
 /**
- * 发现 carries the 好友动态 badge, as in WeChat: a red number for unread notices, otherwise a red dot when
- * friends posted something new.
- * 「发现」带有好友动态的角标，与微信一致：有未读消息时显示红色数字，否则在好友有新动态时显示红点。
+ * 发现 carries the 好友动态 and 表白墙 badges, as in WeChat: a red number for their unread notices together,
+ * otherwise a red dot when friends posted something new.
+ * 「发现」带有好友动态和表白墙的角标，与微信一致：有未读消息时显示两者合计的红色数字，否则在好友有新动态时显示红点。
  */
 function DiscoverTab() {
   const { tr } = useLabels();
@@ -121,7 +122,9 @@ function DiscoverTab() {
   // Admin left the shell for its own screens (/admin/*), so only 发现's own pages light this tab.
   // 管理后台已离开外壳、有了自己的界面（/admin/*），所以只有「发现」自己的页面会点亮这个标签。
   const isActive = pathname.startsWith('/discover') || pathname.startsWith('/files');
-  const unread = useMomentsBadge((s) => s.unread);
+  const momentsUnread = useMomentsBadge((s) => s.unread);
+  const wallUnread = useWallBadge((s) => s.unread);
+  const unread = momentsUnread + wallUnread;
   const dot = useMomentsBadge((s) => s.newPosts > 0);
   return (
     <NavLink to="/discover" className={tabClass(isActive)}>
@@ -287,9 +290,10 @@ export function AppShell() {
   const right = RIGHT_NAV;
   useOverviewSync();
   useUnreadIndicators();
-  // The 发现 badge; the home-screen icon badge stays chat-only, as in WeChat.
-  // 「发现」的角标；主屏幕图标角标仍只计聊天，与微信一致。
+  // The 发现 badge (好友动态 and 表白墙); the home-screen icon badge stays chat-only, as in WeChat.
+  // 「发现」的角标（好友动态和表白墙）；主屏幕图标角标仍只计聊天，与微信一致。
   useMomentsBadgeSync();
+  useWallBadgeSync();
 
   return (
     <div className="mx-auto flex min-h-full max-w-2xl flex-col">

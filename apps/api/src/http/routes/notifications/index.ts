@@ -145,6 +145,7 @@ const PREF_FIELDS: Record<keyof NotificationPrefs, string> = {
   preview: '通知显示消息内容',
   moments: '好友动态互动通知',
   timetable: '课表提醒',
+  wall: '表白墙通知',
 };
 
 notificationRoutes.patch('/prefs', rateLimit(60, 60_000), requireSession, async (c) => {

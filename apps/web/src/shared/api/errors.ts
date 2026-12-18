@@ -4,6 +4,7 @@ import { ENGLISH as CHANNEL_ICON_ENGLISH, ENGLISH_PATTERNS as CHANNEL_ICON_PATTE
 import { ENGLISH as MEDIA_ENGLISH, ENGLISH_PATTERNS as MEDIA_PATTERNS } from './errors/media';
 import { ENGLISH as STICKER_ENGLISH, ENGLISH_PATTERNS as STICKER_PATTERNS } from './errors/stickers';
 import { ENGLISH as TIMETABLE_ENGLISH, ENGLISH_PATTERNS as TIMETABLE_PATTERNS } from './errors/timetable';
+import { ENGLISH as WALL_ENGLISH, ENGLISH_PATTERNS as WALL_PATTERNS } from './errors/wall';
 
 /**
  * A server message that embeds a number or a field name, and how to say it in English.
@@ -157,6 +158,7 @@ const ENGLISH: Readonly<Record<string, string>> = {
   ...CHANNEL_ICON_ENGLISH,
   ...MEDIA_ENGLISH,
   ...STICKER_ENGLISH,
+  ...WALL_ENGLISH,
 };
 
 /** Patterns for server messages that embed a number or a field name. */
@@ -190,6 +192,7 @@ const ENGLISH_PATTERNS: readonly EnglishPattern[] = [
   ...CHANNEL_ICON_PATTERNS,
   ...MEDIA_PATTERNS,
   ...STICKER_PATTERNS,
+  ...WALL_PATTERNS,
   ...FALLBACK_PATTERNS,
 ];
 

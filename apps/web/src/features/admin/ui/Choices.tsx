@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent } from 'react';
+import { useEffect, useRef, type KeyboardEvent } from 'react';
 import { useTr } from '../../../shared/i18n/locale';
 
 export interface ChoiceOption<T extends string> {
@@ -47,8 +47,23 @@ export function FilterChips<T extends string>({
   label: string;
 }) {
   const { refs, onKeyDown } = useRoving(options, value, onChange);
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const selectedIndex = options.findIndex((option) => option.value === value);
+
+  // On a narrow screen the row scrolls sideways; keep the selected chip in sight, also when a link opens a later tab.
+  // 窄屏上这一行可以横向滚动；让选中的标签始终可见，包括通过链接直接打开后面某个标签时。
+  useEffect(() => {
+    const row = rowRef.current;
+    const chip = refs.current[selectedIndex];
+    if (!row || !chip) return;
+    const rowBox = row.getBoundingClientRect();
+    const chipBox = chip.getBoundingClientRect();
+    if (chipBox.left < rowBox.left) row.scrollLeft -= rowBox.left - chipBox.left + 12;
+    else if (chipBox.right > rowBox.right) row.scrollLeft += chipBox.right - rowBox.right + 12;
+  }, [refs, selectedIndex]);
+
   return (
-    <div role="radiogroup" aria-label={label} className="flex gap-1.5 overflow-x-auto px-3 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <div ref={rowRef} role="radiogroup" aria-label={label} className="flex gap-1.5 overflow-x-auto px-3 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       {options.map((option, index) => {
         const selected = option.value === value;
         return (

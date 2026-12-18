@@ -18,6 +18,7 @@ export interface PrefColumns {
   pref_preview: number | null;
   pref_moments?: number | null;
   pref_timetable?: number | null;
+  pref_wall?: number | null;
 }
 
 function on(value: number | null | undefined, fallback: boolean): boolean {
@@ -31,17 +32,19 @@ export function prefsFromColumns(row: PrefColumns): NotificationPrefs {
     preview: on(row.pref_preview, DEFAULT_NOTIFICATION_PREFS.preview),
     moments: on(row.pref_moments, DEFAULT_NOTIFICATION_PREFS.moments),
     timetable: on(row.pref_timetable, DEFAULT_NOTIFICATION_PREFS.timetable),
+    wall: on(row.pref_wall, DEFAULT_NOTIFICATION_PREFS.wall),
   };
 }
 
 type Switch = keyof NotificationPrefs;
 
 /**
- * The switch columns in three tiers, newest first: after migration 0017 added timetable, after 0016 added
- * moments, and before both.
- * 三个阶段的开关列，从新到旧：迁移 0017 加入 timetable 之后、迁移 0016 加入 moments 之后，以及两者之前。
+ * The switch columns in four tiers, newest first: after migration 0020 added wall, after 0017 added timetable,
+ * after 0016 added moments, and before all three.
+ * 四个阶段的开关列，从新到旧：迁移 0020 加入 wall 之后、迁移 0017 加入 timetable 之后、迁移 0016 加入 moments 之后，以及三者之前。
  */
 const TIERS: readonly (readonly Switch[])[] = [
+  ['messages', 'events', 'preview', 'moments', 'timetable', 'wall'],
   ['messages', 'events', 'preview', 'moments', 'timetable'],
   ['messages', 'events', 'preview', 'moments'],
   ['messages', 'events', 'preview'],
@@ -59,10 +62,10 @@ async function selectPrefs(db: D1Database, memberId: string, columns: readonly S
 }
 
 /**
- * A member without a row, or a database before migration 0015, gets every switch on. Before migration 0017
- * timetable is on, and before 0016 moments is on too; the other switches are read as stored.
- * 没有记录的成员，或迁移 0015 之前的数据库，所有开关都是开启的。迁移 0017 之前 timetable 为开启，迁移 0016 之前 moments
- * 也为开启；其他开关按已存的值读取。
+ * A member without a row, or a database before migration 0015, gets every switch on. Before migration 0020 wall
+ * is on, before 0017 timetable is on too, and before 0016 moments as well; the other switches are read as stored.
+ * 没有记录的成员，或迁移 0015 之前的数据库，所有开关都是开启的。迁移 0020 之前 wall 为开启，迁移 0017 之前 timetable
+ * 也为开启，迁移 0016 之前 moments 同样开启；其他开关按已存的值读取。
  */
 export async function findNotificationPrefs(db: D1Database, memberId: string): Promise<NotificationPrefs> {
   for (const columns of TIERS) {
@@ -97,10 +100,10 @@ async function upsertPrefs(db: D1Database, memberId: string, patch: UpdateNotifi
 }
 
 /**
- * Applies only the fields present in the patch. Before migration 0017 the other switches still save, and before
- * 0016 all but moments do; a change to a switch the database does not have yet fails with the missing-schema
- * error, before anything is written.
- * 只修改补丁中出现的字段。迁移 0017 之前，其他开关仍可保存；迁移 0016 之前，除 moments 以外的开关仍可保存。
+ * Applies only the fields present in the patch. Before migration 0020 the other switches still save, as they do
+ * before 0017 and 0016; a change to a switch the database does not have yet fails with the missing-schema error,
+ * before anything is written.
+ * 只修改补丁中出现的字段。迁移 0020、0017 和 0016 之前，其他开关仍可保存。
  * 修改数据库中尚不存在的开关会以缺少表结构的错误失败，且不会写入任何内容。
  */
 export async function updateNotificationPrefs(db: D1Database, memberId: string, patch: UpdateNotificationPrefsBody): Promise<NotificationPrefs> {
@@ -118,7 +121,7 @@ export async function updateNotificationPrefs(db: D1Database, memberId: string, 
   }
 }
 
-async function listOptOut(db: D1Database, column: 'moments' | 'timetable', memberIds: readonly string[]): Promise<Set<string>> {
+async function listOptOut(db: D1Database, column: 'moments' | 'timetable' | 'wall', memberIds: readonly string[]): Promise<Set<string>> {
   const off = new Set<string>();
   const unique = [...new Set(memberIds)];
   try {
@@ -153,4 +156,13 @@ export function listMomentsOptOut(db: D1Database, memberIds: readonly string[]):
  */
 export function listTimetableOptOut(db: D1Database, memberIds: readonly string[]): Promise<Set<string>> {
   return listOptOut(db, 'timetable', memberIds);
+}
+
+/**
+ * Those of these members who turned 表白墙 off, read like listMomentsOptOut: a database before migration 0020 reads
+ * as everyone on, and the device join never depends on the column.
+ * 这些成员中关闭了「表白墙」通知的人，读取方式与 listMomentsOptOut 相同：迁移 0020 之前的数据库按全部开启处理，设备联表也从不依赖这一列。
+ */
+export function listWallOptOut(db: D1Database, memberIds: readonly string[]): Promise<Set<string>> {
+  return listOptOut(db, 'wall', memberIds);
 }

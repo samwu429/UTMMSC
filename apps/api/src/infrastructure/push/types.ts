@@ -43,6 +43,8 @@ const DAY_SECONDS = 24 * 60 * 60;
  * 聊天消息较紧急，一天后失去意义；替换已撤回消息的通知也一样，它必须和原通知一样快地到达设备。活动通知可保留两天。
  * 好友动态的互动通知，以及替换已删除评论的通知，以普通紧急程度保留一天。课表提醒较紧急：上课通知在开课后就没有意义，
  * 作业通知在半天后没有意义，而且每条推送通常还会用 ttlSeconds 设置更短的保留时间。
+ * 表白墙 activity is like friend update activity: kept a day at normal urgency.
+ * 表白墙的互动通知与好友动态相同：以普通紧急程度保留一天。
  */
 export function deliveryOptions(kind: PushKind): DeliveryOptions {
   switch (kind) {
@@ -53,6 +55,7 @@ export function deliveryOptions(kind: PushKind): DeliveryOptions {
       return { ttl: 2 * DAY_SECONDS, urgency: 'normal' };
     case 'moment':
     case 'moment_recall':
+    case 'wall':
       return { ttl: DAY_SECONDS, urgency: 'normal' };
     case 'test':
       return { ttl: 60 * 60, urgency: 'high' };

@@ -77,7 +77,7 @@ async function prefsRequest(db: D1Database, method: 'GET' | 'PATCH', body?: unkn
   );
 }
 
-const ALL_ON = { messages: true, events: true, preview: true, moments: true, timetable: true };
+const ALL_ON = { messages: true, events: true, preview: true, moments: true, timetable: true, wall: true };
 
 describe.skipIf(!sqlite)('notification prefs routes', () => {
   let d1: SqliteD1 | null = null;
@@ -105,11 +105,34 @@ describe.skipIf(!sqlite)('notification prefs routes', () => {
     expect(d1.rows('SELECT messages, moments, timetable FROM notification_prefs')).toEqual([{ messages: 1, moments: 0, timetable: 0 }]);
   });
 
+  it('reads and saves the 表白墙 switch', async () => {
+    d1 = prefsDb();
+    const saved = await prefsRequest(d1.db, 'PATCH', { wall: false });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual({ prefs: { ...ALL_ON, wall: false } });
+    expect(await (await prefsRequest(d1.db, 'GET')).json()).toEqual({ prefs: { ...ALL_ON, wall: false } });
+    expect(d1.rows('SELECT wall, moments FROM notification_prefs')).toEqual([{ wall: 0, moments: 1 }]);
+  });
+
+  it('answers that push is not ready for a wall change before migration 0020, and still saves the others', async () => {
+    d1 = prefsDb(19);
+    expect(await (await prefsRequest(d1.db, 'GET')).json()).toEqual({ prefs: ALL_ON });
+    const refused = await prefsRequest(d1.db, 'PATCH', { wall: false });
+    expect(refused.status).toBe(503);
+    expect(((await refused.json()) as { error: { code: string } }).error.code).toBe('push_unavailable');
+    expect(d1.rows('SELECT * FROM notification_prefs')).toEqual([]);
+
+    const saved = await prefsRequest(d1.db, 'PATCH', { timetable: false });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual({ prefs: { ...ALL_ON, timetable: false } });
+  });
+
   it('refuses a switch that is not true or false, naming it', async () => {
     d1 = prefsDb();
     for (const [field, label] of [
       ['moments', '好友动态互动通知'],
       ['timetable', '课表提醒'],
+      ['wall', '表白墙通知'],
     ] as const) {
       const response = await prefsRequest(d1.db, 'PATCH', { [field]: 'off' });
       expect(response.status).toBe(400);
