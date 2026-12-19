@@ -250,15 +250,15 @@ describe.skipIf(!sqlite)('GET /admin/summary', () => {
     const result = await send<AdminSummaryResponse>(secretary, 'GET', '/summary');
     // Active: president, author, three reporters and the secretary.
     // 在用成员：主席、作者、三位投诉人和秘书长。
-    // A moderator of the wall: every pending post and every reported item not written by them.
-    // 表白墙管理员：所有不是自己写的待审核帖子和被投诉内容。
+    // A moderator of the wall: every pending post and every reported item, the same for every moderator.
+    // 表白墙管理员：所有待审核帖子和被投诉内容，每位管理员都相同。
     expect(result.json).toEqual({
       sections: ['review', 'announcements', 'wall'],
       counts: { pendingApplications: 2, announcementRecipients: 6, pendingWallPosts: 3, openWallReports: 3 },
     });
   });
 
-  it('gives 主席 every count of their sections, leaving out reports about their own content', async () => {
+  it('gives 主席 every count of their sections, their own wall content included', async () => {
     const { president } = await seedClub();
     d1.statements.length = 0;
     const result = await send<AdminSummaryResponse>(president, 'GET', '/summary');
@@ -272,10 +272,11 @@ describe.skipIf(!sqlite)('GET /admin/summary', () => {
         channels: 5,
         upcomingEvents: 2,
         announcementRecipients: 5,
-        // Their own pending post, post and anonymous comment are left out, as in the wall queue.
-        // 与表白墙审核队列一样，不计入主席自己的待审核帖子、帖子和匿名评论。
-        pendingWallPosts: 2,
-        openWallReports: 1,
+        // Their own pending post, post and anonymous comment count too, as in the wall queue: every moderator gets the
+        // same numbers, so the counts never tell who wrote an anonymous item.
+        // 与表白墙审核队列一样，主席自己的待审核帖子、帖子和匿名评论也计入：每位管理员得到的数字都相同，因此计数永远不会透露匿名内容是谁写的。
+        pendingWallPosts: 3,
+        openWallReports: 3,
       },
     });
     // One batch: applications, reports, members, channels, events and the two wall counts.
@@ -303,10 +304,11 @@ describe.skipIf(!sqlite)('GET /admin/summary', () => {
     expect(result.json.counts).toMatchObject({ pendingWallPosts: 3, openWallReports: 3 });
   });
 
-  it('leaves a signed comment the viewed role cannot act on out of openWallReports, as the wall queue does', async () => {
+  it('counts a signed comment the viewed role cannot take down in openWallReports, as the wall queue lists it', async () => {
     const { president, author } = await seedClub();
-    // A signed comment by the president, reported once: only the system admin may act on it.
-    // 主席的一条实名评论，被投诉一次：只有系统管理员可以处理。
+    // A signed comment by the president, reported once: only the system admin may take it down, but every moderator
+    // may dismiss the report, so it counts for all of them.
+    // 主席的一条实名评论，被投诉一次：只有系统管理员可以撤下它，但每位管理员都可以驳回投诉，因此对所有人都计入。
     d1.rows(
       "INSERT INTO wall_comments (id, post_id, author_id, client_id, anonymous, alias, body, created_at) VALUES ('wcm_signed', 'wps_pub', ?, 'cid_wcm_signed', 0, NULL, '实名评论', ?)",
       president.id,
@@ -318,12 +320,11 @@ describe.skipIf(!sqlite)('GET /admin/summary', () => {
       iso(-1000),
     );
     const wallReports = async (member: MemberRow) => (await send<AdminSummaryResponse>(member, 'GET', '/summary')).json.counts.openWallReports;
-    expect(await wallReports(await addMember({ role: 'head_publicity' }))).toBe(3);
-    expect(await wallReports(await addMember({ role: 'secretary_general' }))).toBe(3);
+    expect(await wallReports(await addMember({ role: 'head_publicity' }))).toBe(4);
+    expect(await wallReports(await addMember({ role: 'secretary_general' }))).toBe(4);
     expect(await wallReports(await addMember({ role: 'superadmin' }))).toBe(4);
-    // The viewed role decides, not the real one.
-    // 以当前查看的身份为准，而不是真实身份。
-    expect(await wallReports(await addMember({ role: 'superadmin', acting: 'secretary_general' }))).toBe(3);
+    expect(await wallReports(await addMember({ role: 'superadmin', acting: 'secretary_general' }))).toBe(4);
+    expect(await wallReports(president)).toBe(4);
   });
 
   it('allows 60 requests a minute per member', async () => {

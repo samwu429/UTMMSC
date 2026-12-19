@@ -7,10 +7,10 @@ import { sendToMembers, type DeliverySummary } from './send';
 /**
  * What happened on 表白墙, as the routes report it after the write has committed. comment: a new comment, pushing its
  * comment and reply notices; signedName is set only for a signed comment, so an anonymous one is always 有人.
- * decision: a moderator approved or rejected the member's pending confession. Likes, hides, restores and mutes stay
+ * decision: a moderator approved or rejected the member's pending post. Likes, hides, restores and mutes stay
  * in the app. Member ids here are recipients only, never sent to anyone.
  * 写入提交之后由接口报告的表白墙事件。comment：一条新评论，推送其评论和回复消息；只有实名评论才带 signedName，因此匿名评论一律是「有人」。
- * decision：管理员通过或拒绝了成员待审核的表白。心动、隐藏、恢复和禁言只留在应用内。这里的成员 id 只是收件人，从不发给任何人。
+ * decision：管理员通过或拒绝了成员待审核的帖子。心动、隐藏、恢复和禁言只留在应用内。这里的成员 id 只是收件人，从不发给任何人。
  */
 export type WallPushEvent =
   | { type: 'comment'; postId: string; commentId: string; signedName: string | null; text: string; notices: readonly PlannedWallNotice[] }

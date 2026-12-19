@@ -70,13 +70,13 @@ const DUTY_EN: Record<Role, string> = {
   honorary_external: 'External honorary advisor. Same access as an ordinary member. Joins only through a system administrator invitation, and there can be more than one.',
   head_technology: 'Website, systems, and projects. Can upload files. Technology only.',
   head_academic: 'Academic support. Can upload files. Academic affairs only.',
-  head_publicity: 'Publicity and recruitment. Can upload files and moderate the confession wall. Publicity only.',
+  head_publicity: 'Publicity and recruitment. Can upload files and moderate the campus wall. Publicity only.',
   head_sponsorship: 'Reviews sponsorships. Can upload files. Sponsorship only.',
   head_events: 'Plans events. Can publish events and upload files. Events only.',
-  secretary_general: 'Membership list, meeting notices, and records. Can approve members, upload files, send notices, and moderate the confession wall.',
+  secretary_general: 'Membership list, meeting notices, and records. Can approve members, upload files, send notices, and moderate the campus wall.',
   vp_finance: 'Income, spending, and budgets. Can upload finance files. Does not manage anything else.',
-  vp_audit: 'Reviews accounts and records. Can read the confession wall action log. Cannot change roles or sign for someone else.',
-  president: 'Runs the organization. Can appoint department heads, review members, manage channels, send announcements and events, and is responsible for the confession wall.',
+  vp_audit: 'Reviews accounts and records. Can read the campus wall action log. Cannot change roles or sign for someone else.',
+  president: 'Runs the organization. Can appoint department heads, review members, manage channels, send announcements and events, and is responsible for the campus wall.',
   superadmin: 'System account with full access. Not an office in the constitution.',
 };
 

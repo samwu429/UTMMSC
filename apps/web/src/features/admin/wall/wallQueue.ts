@@ -2,11 +2,13 @@ import {
   WALL_QUEUE_TABS,
   WALL_REPORT_REASONS,
   canRevealWall,
+  isUrgentWallReport,
   type AdminCounts,
   type Role,
   type WallAction,
   type WallActionsResponse,
   type WallPost,
+  type WallQueueAccess,
   type WallQueueItem,
   type WallQueueResponse,
   type WallQueueTab,
@@ -16,6 +18,7 @@ import {
 } from '@utmmsc/shared';
 import { sectionPath } from '../sections';
 import type { WallTab } from './wallAccess';
+import { movedPost, type WallMoveTarget } from './wallMove';
 
 /**
  * The 表白墙 queue without the screens: addresses, item keys, pages, how one decision changes an item, which lists it
@@ -85,7 +88,15 @@ export function belongsIn(tab: WallQueueTab, item: WallQueueItem): boolean {
   return item.status === 'hidden';
 }
 
-export type WallDecision = 'approve' | 'reject' | 'hide' | 'restore' | 'dismiss' | 'pin' | 'unpin' | 'mute';
+export type WallDecision = 'approve' | 'reject' | 'hide' | 'restore' | 'dismiss' | 'pin' | 'unpin' | 'mute' | 'move';
+
+/** A post that has left review: no holds any more, on the item or on the post. */
+/** 已离开审核的帖子：条目和帖子上都不再有审核原因。 */
+function settled(item: WallQueueItem, status: 'published' | 'rejected'): WallQueueItem {
+  const post: WallPost = { ...item.post, status };
+  delete post.holds;
+  return { ...item, status, holds: [], post };
+}
 
 function restored(item: WallQueueItem): WallQueueItem {
   const isPost = item.targetType === 'post';
@@ -103,18 +114,28 @@ function restored(item: WallQueueItem): WallQueueItem {
  * pins and stores the reason given, or none (a hide that reports made has no reason, and confirming it turns it into
  * an officer's hide with the reason sent); restoring does not reopen reports; dismissing the reports of an item that
  * reports hid also brings it back; pinning changes the post, which for a comment is the post it is on; a mute marks
- * the item, never anything else, since nobody may learn that two items share an author.
+ * the item, never anything else, since nobody may learn that two items share an author. Approving or rejecting clears
+ * the holds. A move (`move`, now) files the post elsewhere and changes nothing else about the item here (movedPost);
+ * the server may work out its holds again, so the lists load again afterwards (wallData).
  * 做出决定之后服务器上这一条的样子。隐藏会处理其上所有未处理的投诉，取消帖子的置顶，并保存所填的理由，没有填写时就没有理由（因投诉自动隐藏
  * 的内容没有理由，确认隐藏后变为管理员的隐藏，理由按发送的内容保存）；恢复不会重新打开投诉；驳回因投诉而自动隐藏的内容的投诉也会恢复它；
- * 置顶改变的是帖子，对评论而言就是它所在的帖子；禁言只标记这一条，不涉及其他任何内容，因为任何人都不能得知两条内容出自同一作者。
+ * 置顶改变的是帖子，对评论而言就是它所在的帖子；禁言只标记这一条，不涉及其他任何内容，因为任何人都不能得知两条内容出自同一作者。通过或拒绝会清除
+ * 审核原因。移动（`move`，now）把帖子归到别的分类，这里条目的其他方面都不变（movedPost）；服务器可能重新判断审核原因，因此之后列表会重新加载
+ * （wallData）。
  */
-export function decideItem(item: WallQueueItem, decision: WallDecision, reason: string | null = null): WallQueueItem {
+export function decideItem(
+  item: WallQueueItem,
+  decision: WallDecision,
+  reason: string | null = null,
+  move: WallMoveTarget | null = null,
+  now: Date = new Date(),
+): WallQueueItem {
   const isPost = item.targetType === 'post';
   switch (decision) {
     case 'approve':
-      return { ...item, status: 'published', holdReason: null, post: { ...item.post, status: 'published' } };
+      return settled(item, 'published');
     case 'reject':
-      return { ...item, status: 'rejected', holdReason: null, post: { ...item.post, status: 'rejected' } };
+      return settled(item, 'rejected');
     case 'hide':
       return {
         ...item,
@@ -135,6 +156,8 @@ export function decideItem(item: WallQueueItem, decision: WallDecision, reason: 
       return { ...item, post: { ...item.post, pinned: decision === 'pin' } };
     case 'mute':
       return { ...item, muted: true };
+    case 'move':
+      return move ? { ...item, post: movedPost(item.post, move, now) } : item;
   }
 }
 
@@ -155,18 +178,20 @@ export function replaceItem(page: WallQueuePage, tab: WallQueueTab, key: string,
 }
 
 /**
- * Brings every item that shows `post` up to date with its state and pin: the post's own item and the items of its
- * comments. A pin or a hide on one of them therefore shows on all, and a post that left this list can still be
- * unpinned from a comment of it that stayed. Returns the same page when nothing changed.
- * 让所有显示 `post` 的条目（帖子本身的条目及其评论的条目）都跟上它的状态和置顶。在其中一条上置顶或隐藏，所有条目都会随之显示；已离开当前
- * 列表的帖子，仍可以从留在列表中的、它下面的评论上取消置顶。没有变化时返回原来的分页。
+ * Brings every item that shows `post` up to date with what is given of it (its state and pin, and after a move its
+ * category, kind and fields): the post's own item and the items of its comments. A pin, a hide or a move on one of
+ * them therefore shows on all, and a post that left this list can still be unpinned from a comment of it that stayed.
+ * Returns the same page when nothing changed.
+ * 让所有显示 `post` 的条目（帖子本身的条目及其评论的条目）都跟上所给出的内容（状态和置顶，移动之后还有分类、小类和字段）。在其中一条上置顶、
+ * 隐藏或移动，所有条目都会随之显示；已离开当前列表的帖子，仍可以从留在列表中的、它下面的评论上取消置顶。没有变化时返回原来的分页。
  */
-export function syncPost(page: WallQueuePage, post: Pick<WallPost, 'id' | 'status' | 'pinned'>): WallQueuePage {
+export function syncPost(page: WallQueuePage, post: Pick<WallPost, 'id' | 'status' | 'pinned'> & Partial<WallPost>): WallQueuePage {
+  const fields = Object.keys(post) as (keyof WallPost)[];
   let touched = false;
   const items = page.items.map((item) => {
-    if (item.post.id !== post.id || (item.post.status === post.status && item.post.pinned === post.pinned)) return item;
+    if (item.post.id !== post.id || fields.every((field) => item.post[field] === post[field])) return item;
     touched = true;
-    return { ...item, post: { ...item.post, status: post.status, pinned: post.pinned } };
+    return { ...item, post: { ...item.post, ...post } };
   });
   return touched ? { ...page, items } : page;
 }
@@ -204,11 +229,21 @@ export function nextItemAfter(items: readonly WallQueueItem[], key: string): Wal
   return items[index + 1] ?? items[index - 1] ?? null;
 }
 
-/** The next page added after the ones loaded, skipping items already shown. */
-/** 把下一页接在已加载的内容之后，跳过已经显示的条目。 */
+/** The next page added after the ones loaded, skipping items already shown; the newer media token is kept. */
+/** 把下一页接在已加载的内容之后，跳过已经显示的条目；保留较新的媒体令牌。 */
 export function appendQueuePage(page: WallQueuePage, next: WallQueuePage): WallQueuePage {
   const seen = new Set(page.items.map(itemKey));
-  return { items: [...page.items, ...next.items.filter((item) => !seen.has(itemKey(item)))], nextCursor: next.nextCursor };
+  return {
+    items: [...page.items, ...next.items.filter((item) => !seen.has(itemKey(item)))],
+    nextCursor: next.nextCursor,
+    mediaToken: next.mediaToken || page.mediaToken,
+  };
+}
+
+/** The token for the images of the posts listed, or null before a page carried one. */
+/** 列表中帖子图片使用的令牌；还没有哪一页带来令牌时为 null。 */
+export function queueMediaToken(page: Pick<WallQueuePage, 'mediaToken'> | undefined): string | null {
+  return page?.mediaToken || null;
 }
 
 export interface WallItemActions {
@@ -224,12 +259,19 @@ export interface WallItemActions {
   /** 置顶或取消置顶帖子：条目本身，或评论所在的帖子。 */
   pin: boolean;
   unpin: boolean;
-  /** 查看作者: only for anonymous content, since a signed comment already shows who wrote it. */
-  /** 「查看作者」：只用于匿名内容，因为实名评论已经显示了作者。 */
+  /** 移到其他分类: a post, filed under another category or kind. */
+  /** 「移到其他分类」：帖子，改为另一个分类或小类。 */
+  move: boolean;
+  /** 查看作者: only for anonymous content, since a signed post or comment already shows who wrote it. */
+  /** 「查看作者」：只用于匿名内容，因为实名帖子和实名评论已经显示了作者。 */
   reveal: boolean;
-  /** A comment signed by a member at or above the viewer's level: the server refuses every decision on it. */
-  /** 由职位不低于查看者的成员实名发表的评论：服务器拒绝对它做任何处理。 */
-  outranked: boolean;
+  /**
+   * The server's word on the item, for the note the screen shows: none, the viewer wrote it; clearing, signed by a
+   * member the viewer does not outrank, so only approving, restoring and dismissing reports are left; all, no note.
+   * 服务器对这一条的判断，用于界面显示的说明：none，查看者本人写的；clearing，由职位不低于查看者的成员实名发表，只剩通过、恢复和驳回投诉；
+   * all，不显示说明。
+   */
+  access: WallQueueAccess;
 }
 
 /** A comment its author chose to sign: 查看作者 has nothing to reveal there, and the tier rule applies to it. */
@@ -238,41 +280,57 @@ export function isSignedComment(item: Pick<WallQueueItem, 'targetType' | 'commen
   return item.targetType === 'comment' && item.comment?.voice.kind === 'signed';
 }
 
+/** The item's own content is signed: a signed comment, or a post whose author is shown. */
+/** 条目本身的内容是实名的：实名评论，或显示作者的帖子。 */
+export function isSignedItem(item: Pick<WallQueueItem, 'targetType' | 'comment' | 'post'>): boolean {
+  return item.targetType === 'post' ? !item.post.anonymous : isSignedComment(item);
+}
+
 /**
- * What can still be done with an item. The server's word comes first: canModerate on the comment (for a comment) or
- * on the post says whether the viewer may act on it at all, so a signed comment by a member at or above the viewer's
- * level offers nothing the server would refuse. Then its state: a post waiting for review is approved or rejected;
- * reported content is hidden (for content reports already hid, that confirms it) or its reports dismissed; hidden
- * content without open reports is restored; the author can be muted. A published post, the item's own or the one a
- * comment is on, is pinned or unpinned. 查看作者 is for holders of wall.reveal, on anonymous content they may act on
- * (the server refuses it on the viewer's own content).
- * 一条内容还能做什么。先看服务器的判断：评论（对评论条目）或帖子上的 canModerate 说明查看者能否处理它，因此由职位不低于查看者的成员实名发表的
- * 评论不会提供任何会被服务器拒绝的操作。然后看状态：等待审核的帖子可以通过或拒绝；被投诉的内容可以隐藏（对已因投诉自动隐藏的内容即确认隐藏）
- * 或驳回投诉；没有未处理投诉的隐藏内容可以恢复；可以禁言作者。已上墙的帖子（条目本身，或评论所在的帖子）可以置顶或取消置顶。「查看作者」
- * 只提供给持有 wall.reveal 的人，并且只用于其可以处理的匿名内容（服务器拒绝对查看者自己的内容使用）。
+ * What can still be done with an item. The server's word comes first: `access` says what the viewer may do with it
+ * at all. none (the viewer wrote it) offers nothing, not even the pin of its post; clearing (signed by a member the
+ * viewer does not outrank) offers only what lets it through or puts it back, the server's
+ * WALL_CLEARING_ACTION_KINDS: approve, dismiss reports, and restore when reports placed the hide (a person's hide is
+ * undone only by someone who could have placed it); all offers everything its state allows. Then its
+ * state: a post waiting for review is approved or rejected; reported content is hidden (for content reports already
+ * hid, that confirms it) or its reports dismissed; hidden content without open reports is restored; the author can
+ * be muted. A published post, the item's own or the one a comment is on, is pinned or unpinned when the post allows
+ * it (canModerate). A post that is not rejected can be moved to another category. 查看作者 is for holders of
+ * wall.reveal, on anonymous content (the server refuses it on anything signed).
+ * 一条内容还能做什么。先看服务器的判断：`access` 说明查看者能对它做什么。none（查看者本人写的）什么都不提供，连它所在帖子的置顶也不提供；
+ * clearing（由职位不低于查看者的成员实名发表）只提供放行或恢复类的操作，即服务器的 WALL_CLEARING_ACTION_KINDS：通过、驳回投诉，以及在隐藏由投诉造成时恢复
+ * （人工隐藏只能由有权隐藏它的人撤销）；
+ * all 提供状态允许的全部操作。然后看状态：等待审核的帖子可以通过或拒绝；被投诉的内容可以隐藏（对已因投诉自动隐藏的内容即确认隐藏）或驳回投诉；
+ * 没有未处理投诉的隐藏内容可以恢复；可以禁言作者。已上墙的帖子（条目本身，或评论所在的帖子）在帖子允许时（canModerate）可以置顶或取消置顶。
+ * 未被拒绝的帖子可以移到其他分类。「查看作者」只提供给持有 wall.reveal 的人，并且只用于匿名内容（服务器拒绝对任何实名内容使用）。
  */
 export function wallItemActions(item: WallQueueItem, role: Role): WallItemActions {
   const isPost = item.targetType === 'post';
-  const allowed = !isPost && item.comment ? item.comment.canModerate : item.post.canModerate;
+  const all = item.access === 'all';
+  const clearing = all || item.access === 'clearing';
   const pending = isPost && item.status === 'pending';
   const hidden = item.status === 'hidden';
   const live = item.status === 'published' || item.status === 'visible';
   const reported = openReportCount(item) > 0;
-  const signed = isSignedComment(item);
-  // A pin belongs to the post. It has no author tier, so a comment the viewer may not touch still lets them pin its post.
-  // 置顶属于帖子。帖子不适用职位规则，因此即使查看者不能处理某条评论，仍可以置顶它所在的帖子。
+  const signed = isSignedItem(item);
+  // A pin belongs to the post, so on a comment it follows the post's own canModerate: a comment the viewer may only
+  // clear can still have its post pinned. Pinning is not a clearing action, so a post item needs full access.
+  // 置顶属于帖子，因此在评论上按帖子自己的 canModerate 判断：查看者只能放行的评论，仍可以置顶它所在的帖子。置顶不属于放行类操作，
+  // 因此帖子条目需要完整的权限。
+  const pinnable = (isPost ? all : clearing) && item.post.canModerate;
   const postStatus = isPost ? item.status : item.post.status;
   return {
-    approve: allowed && pending,
-    reject: allowed && pending,
-    hide: allowed && (live || (hidden && reported)),
-    dismiss: allowed && reported,
-    restore: allowed && hidden && !(reported && item.autoHidden),
-    mute: allowed,
-    pin: item.post.canModerate && postStatus === 'published' && !item.post.pinned,
-    unpin: item.post.canModerate && item.post.pinned,
-    reveal: canRevealWall(role) && allowed && !signed,
-    outranked: signed && !allowed,
+    approve: clearing && pending,
+    reject: all && pending,
+    hide: all && (live || (hidden && reported)),
+    dismiss: clearing && reported,
+    restore: (all || (clearing && item.autoHidden)) && hidden && !(reported && item.autoHidden),
+    mute: all,
+    pin: pinnable && postStatus === 'published' && !item.post.pinned,
+    unpin: pinnable && item.post.pinned,
+    move: isPost && all && item.status !== 'rejected',
+    reveal: canRevealWall(role) && all && !signed,
+    access: item.access,
   };
 }
 
@@ -302,18 +360,28 @@ export function shownHiddenReason(item: Pick<WallQueueItem, 'status' | 'autoHidd
   return item.status === 'hidden' && !item.autoHidden ? item.hiddenReason : null;
 }
 
-/** The text a row shows: the comment for a comment, otherwise the post. */
-/** 一行显示的文字：评论条目显示评论，其他显示帖子。 */
+/** The text a row shows: the comment for a comment, otherwise the post's text (its title is shown apart). */
+/** 一行显示的文字：评论条目显示评论，其他显示帖子的正文（标题另外显示）。 */
 export function itemText(item: Pick<WallQueueItem, 'targetType' | 'post' | 'comment'>): string {
   return item.targetType === 'comment' && item.comment ? item.comment.body : item.post.body;
 }
 
-/** Reasons with their counts, most reported first; ties keep the report sheet's order. */
-/** 各原因及其次数，次数多的在前；次数相同时保持投诉弹出层中的顺序。 */
+/** Reasons with their counts: urgent ones first, then most reported; ties keep the report sheet's order. */
+/** 各原因及其次数：紧急原因在前，其次是次数多的；次数相同时保持投诉弹出层中的顺序。 */
 export function reasonEntries(summary: Pick<WallReportSummary, 'reasons'>): [WallReportReason, number][] {
+  const urgency = (reason: WallReportReason) => (isUrgentWallReport(reason) ? 0 : 1);
   return WALL_REPORT_REASONS.map((reason): [WallReportReason, number] => [reason, summary.reasons[reason] ?? 0])
     .filter(([, count]) => count > 0)
-    .sort((a, b) => b[1] - a[1]);
+    .sort((a, b) => urgency(a[0]) - urgency(b[0]) || b[1] - a[1]);
+}
+
+/**
+ * The item has an open report with an urgent reason. That does not mean the report hid it: a report from a member
+ * too new to count, or past their daily limit, hides nothing, so the screens say 含紧急原因 and nothing more.
+ * 条目有紧急原因的未处理投诉。这并不表示是那条投诉隐藏了它：入会时间太短或超过每日次数的成员的投诉不会隐藏任何内容，因此界面只说「含紧急原因」。
+ */
+export function hasUrgentReport(item: Pick<WallQueueItem, 'reports'>): boolean {
+  return openReportCount(item) > 0 && item.reports?.urgent === true;
 }
 
 /** The red number beside a tab: what waits in 待审核 and 投诉, from the summary; none when nothing waits. */

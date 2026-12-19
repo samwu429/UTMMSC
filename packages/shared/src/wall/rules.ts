@@ -35,13 +35,13 @@ export function canManageWall(role: Role): boolean {
 export type WallModerationDecision = 'ok' | 'no_permission' | 'own' | 'outranked';
 
 /**
- * Whether a member may act on a post or comment (hide, restore, reject, mute its author). Anonymous content has no
- * rank, so any moderator may act on it and the answer never hints at who wrote it. A signed comment follows the
- * club's usual rule: its author must sit in a lower tier, and only the system admin acts on anyone. A moderator's
- * own content is refused neutrally, so nobody moderates themself. `signedAuthorRole` is undefined for anonymous
- * content and null when a signed author's account no longer exists.
- * 成员能否处理一条帖子或评论（隐藏、恢复、拒绝、禁言作者）。匿名内容没有职位高低，任何管理员都可以处理，返回结果也不会暗示作者是谁。
- * 实名评论沿用社团的一贯规则：作者的档位必须低于操作者，只有系统管理员可以处理任何人。管理员自己的内容一律以中性理由拒绝，
+ * Whether a member may act on a post or comment (hide, restore, reject, move, mute its author). Anonymous content
+ * has no rank, so any moderator may act on it and the answer never hints at who wrote it. A signed post or comment
+ * follows the club's usual rule: its author must sit in a lower tier, and only the system admin acts on anyone. A
+ * moderator's own content is refused neutrally, so nobody moderates themself. `signedAuthorRole` is undefined for
+ * anonymous content and null when a signed author's account no longer exists.
+ * 成员能否处理一条帖子或评论（隐藏、恢复、拒绝、移动、禁言作者）。匿名内容没有职位高低，任何管理员都可以处理，返回结果也不会暗示作者是谁。
+ * 实名帖子和实名评论沿用社团的一贯规则：作者的档位必须低于操作者，只有系统管理员可以处理任何人。管理员自己的内容一律以中性理由拒绝，
  * 因此没有人能处理自己的内容。匿名内容的 `signedAuthorRole` 为 undefined；实名作者账号已不存在时为 null。
  */
 export function decideWallModeration(input: { actorRole: Role; own: boolean; signedAuthorRole?: Role | null }): WallModerationDecision {
@@ -133,16 +133,19 @@ export function wallExcerpt(text: string, max = 40): string {
 
 export type WallContactKind = 'phone' | 'email' | 'wechat' | 'qq' | 'social' | 'link';
 
-// Chinese keywords are rarely followed by an ordinary Latin word, so the handle may follow directly. English keywords
-// are everyday words too ("line", "snap"), so they need a colon, "id" or 号 before the handle.
-// 中文关键词后面很少紧跟普通英文单词，因此账号可以直接跟在后面。英文关键词本身也是常用词（如 line、snap），所以账号前必须有冒号、id 或「号」。
+// Chinese keywords are rarely followed by an ordinary Latin word, so the handle may follow directly, also after 号, 是
+// or 为 (我的微信是 abc123, 微信号为abc123). vx and wx are not English words, so they work the same way when no letter
+// comes right before them. English keywords are everyday words too ("line", "snap"), so they need a colon, "id",
+// 号 or "is" before the handle.
+// 中文关键词后面很少紧跟普通英文单词，因此账号可以直接跟在后面，也可以隔着「号」「是」「为」（我的微信是 abc123、微信号为abc123）。
+// vx 和 wx 不是英文单词，只要前面不紧挨字母，也按同样方式处理。英文关键词本身也是常用词（如 line、snap），所以账号前必须有冒号、id、「号」或 is。
 const CONTACT_PATTERNS: readonly [WallContactKind, RegExp][] = [
   ['email', /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/],
   ['link', /(?:https?:\/\/|www\.)\S+|\b[a-z0-9-]{2,}\.(?:com|cn|ca|net|org|io|me|xyz|top|cc|co|app|link)\b/],
   ['qq', /(?:\bqq|扣扣|企鹅)\s*号?\s*[:：]?\s*\d{5,}/],
   [
     'wechat',
-    /(?:微信|薇信|威信|徽信|v信|加v)\s*号?\s*[:：]?\s*[a-z][-_a-z0-9]{5,19}|\b(?:weixin|wechat|vx|wx)\b\s*(?:(?:id|号)\s*[:：]?|[:：])\s*[a-z][-_a-z0-9]{5,19}/,
+    /(?:(?:微信|薇信|威信|徽信|v信|加v|(?:^|[^a-z])(?:vx|wx))\s*(?:号|id)?\s*(?:是|为)?\s*[:：]?)\s*[a-z][-_a-z0-9]{5,19}|\b(?:weixin|wechat)\b\s*(?:(?:id|号)\s*(?:is\s*)?[:：]?|[:：]|is)\s*[a-z][-_a-z0-9]{5,19}/,
   ],
   [
     'social',
@@ -153,10 +156,10 @@ const CONTACT_PATTERNS: readonly [WallContactKind, RegExp][] = [
 /**
  * Contact details in a text: phone and ID numbers (nine digits or more, spaces, dots, dashes or brackets allowed
  * between them), email addresses, links, and WeChat, QQ or social handles. Full-width characters count as their
- * ASCII forms. A confession that contains any waits for a moderator; a comment that contains any is refused, since
- * members can message each other directly. Each kind is listed once, in a fixed order.
+ * ASCII forms. Whether a post that contains any waits for a moderator depends on its category and identity (see
+ * wallPostHolds); a comment that contains any is refused. Each kind is listed once, in a fixed order.
  * 文字中的联系方式：电话或证件号码（九位及以上数字，中间可以有空格、点、横线或括号）、邮箱、链接，以及微信、QQ 或社交账号。
- * 全角字符按对应的半角字符处理。含有联系方式的表白需要等待管理员审核；含有联系方式的评论会被拒绝，因为成员之间可以直接私聊。
+ * 全角字符按对应的半角字符处理。含有联系方式的帖子是否需要审核取决于分类和身份（见 wallPostHolds）；含有联系方式的评论会被拒绝。
  * 每种类型只列一次，顺序固定。
  */
 export function findWallContacts(text: string): WallContactKind[] {

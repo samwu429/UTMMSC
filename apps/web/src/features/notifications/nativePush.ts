@@ -102,8 +102,8 @@ export async function ensureNativeChannels(): Promise<void> {
   });
   await push.createChannel({
     id: 'wall',
-    name: tr('表白墙', 'Confession wall'),
-    description: tr('有人评论、回复你，或你的表白审核有结果时通知', 'When someone comments on or replies to you, or your confession is reviewed'),
+    name: tr('表白墙', 'Campus wall'),
+    description: tr('有人评论、回复你，或你的帖子审核有结果时通知', 'When someone comments on or replies to you, or your post is reviewed'),
     importance: 3,
     vibration: true,
   });

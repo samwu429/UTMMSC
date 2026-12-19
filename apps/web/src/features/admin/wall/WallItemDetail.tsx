@@ -11,13 +11,28 @@ import { AdminCell, AdminGroup } from '../ui/AdminCell';
 import { EmptyBlock, LoadFailed } from '../ui/Feedback';
 import { ListSkeleton } from '../ui/ListSkeleton';
 import { StickyActionBar } from '../ui/StickyActionBar';
+import { wallCardCategory, wallCategoryTag } from './wallCard';
 import { useWallActions, useWallQueue } from './wallData';
 import { WALL_TAB_LABELS } from './wallLabels';
-import { OutrankedNote, WallItemCard } from './wallParts';
+import { WallMoveSheet } from './WallMoveSheet';
+import { AccessNote, WallItemCard } from './wallParts';
 import { WallMuteSheet, WallReasonSheet, WallRevealSheet } from './WallSheets';
-import { belongsIn, decideItem, itemKey, itemTarget, nextItemAfter, targetKey, wallItemActions, wallItemPath, wallListPath, type WallDecision } from './wallQueue';
+import {
+  belongsIn,
+  decideItem,
+  isSignedItem,
+  itemKey,
+  itemTarget,
+  nextItemAfter,
+  queueMediaToken,
+  targetKey,
+  wallItemActions,
+  wallItemPath,
+  wallListPath,
+  type WallDecision,
+} from './wallQueue';
 
-type Sheet = 'reject' | 'hide' | 'mute' | 'reveal' | null;
+type Sheet = 'reject' | 'hide' | 'mute' | 'reveal' | 'move' | null;
 
 /**
  * Runs `next` once the sheet that was just closed has taken its own history entry off. Navigating in the same task
@@ -46,14 +61,18 @@ function afterSheetCloses(next: () => void): void {
 
 /**
  * One item of a queue at /admin/wall/:type/:id: the detail pane of the wide split view, or its own screen from a
- * link. The main decisions sit in the bottom bar; pin (of the post, or of the post a comment is on), mute and (for
- * wall.reveal, on anonymous content) 查看作者 are below the card. Only what the server will accept is offered
- * (wallItemActions): a signed comment by a member at or above the viewer's level shows a note instead of decisions.
- * Once a decision takes the item out of its list, the split view moves on to the next one and a single screen goes
- * back to the list.
+ * link. The main decisions sit in the bottom bar; pin (of the post, or of the post a comment is on), 移到其他分类 (a
+ * post), mute and (for wall.reveal, on anonymous content only: a signed post or comment already shows its author)
+ * 查看作者 are below the card. Only what the server will accept is offered (wallItemActions, from the item's access):
+ * the viewer's own content offers nothing and says another moderator will handle it, and content signed by a member
+ * at or above the viewer's level offers only approve, restore and dismiss reports, with a note saying so. Images use
+ * the media token of the queue. Once a decision takes the item out of its list, the split view moves on to the next
+ * one and a single screen goes back to the list; a move keeps it where it is.
  * 位于 /admin/wall/:type/:id 的队列条目：宽屏分栏视图的详情栏，或从链接打开的独立界面。主要决定在底部操作栏中；置顶（帖子本身，或评论所在的
- * 帖子）、禁言以及（持有 wall.reveal 时、针对匿名内容的）「查看作者」在卡片下方。只提供服务器会接受的操作（wallItemActions）：由职位不低于
- * 查看者的成员实名发表的评论只显示一段说明，没有任何处理按钮。某个决定使这一条离开所在列表后，分栏视图转到下一条，独立界面则返回列表。
+ * 帖子）、「移到其他分类」（帖子）、禁言以及（持有 wall.reveal 时、只针对匿名内容：实名帖子和实名评论已经显示了作者）「查看作者」在卡片下方。
+ * 只提供服务器会接受的操作（wallItemActions，依据条目的 access）：查看者自己的内容不提供任何操作，并说明交给其他管理员处理；由职位不低于查看者的
+ * 成员实名发表的内容只提供通过、恢复和驳回投诉，并附一段说明。图片使用队列的媒体令牌。某个决定使这一条离开所在列表后，分栏视图转到下一条，
+ * 独立界面则返回列表；移动分类后仍停留在这一条。
  */
 export function WallItemDetail({ tab, targetType, id }: { tab: WallQueueTab; targetType: WallTargetType; id: string }) {
   const tr = useTr();
@@ -156,10 +175,10 @@ export function WallItemDetail({ tab, targetType, id }: { tab: WallQueueTab; tar
       const label = can.unpin
         ? isPost
           ? tr('取消置顶', 'Unpin')
-          : tr('取消置顶评论所在的表白', 'Unpin the confession it is on')
+          : tr('取消置顶评论所在的帖子', 'Unpin the post it is on')
         : isPost
           ? tr('置顶到表白墙顶部', 'Pin to the top of the wall')
-          : tr('把评论所在的表白置顶', 'Pin the confession it is on');
+          : tr('把评论所在的帖子置顶', 'Pin the post it is on');
       cells.push(
         <AdminCell
           key="pin"
@@ -171,12 +190,30 @@ export function WallItemDetail({ tab, targetType, id }: { tab: WallQueueTab; tar
         />,
       );
     }
+    if (can.move) {
+      const [zh, en] = wallCategoryTag(wallCardCategory(item.post.category), item.post.kind);
+      cells.push(
+        <AdminCell
+          key="move"
+          label={tr('移到其他分类', 'Move to another category')}
+          detail={tr(`现在在「${zh}」`, `Now in ${en}`)}
+          onClick={() => setSheet('move')}
+          disabled={disabled}
+        />,
+      );
+    }
     if (can.mute) {
       cells.push(
         <AdminCell
           key="mute"
           label={tr('禁言作者', 'Mute the author')}
-          detail={item.muted ? tr('已因这条内容禁言过作者，可以再次禁言', 'Already muted for this; you can mute again') : tr('不会显示作者是谁', 'Never shows who the author is')}
+          detail={
+            item.muted
+              ? tr('已因这条内容禁言过作者，可以再次禁言', 'Already muted for this; you can mute again')
+              : isSignedItem(item)
+                ? tr('作者会收到通知', 'The author is told')
+                : tr('不会显示作者是谁', 'Never shows who the author is')
+          }
           onClick={() => setSheet('mute')}
           disabled={disabled}
         />,
@@ -197,7 +234,7 @@ export function WallItemDetail({ tab, targetType, id }: { tab: WallQueueTab; tar
       cells.push(
         <AdminCell
           key="open"
-          label={isPost ? tr('在表白墙中查看', 'Open on the wall') : tr('在表白墙中查看评论所在的表白', 'Open its confession on the wall')}
+          label={isPost ? tr('在表白墙中查看', 'Open on the wall') : tr('在表白墙中查看评论所在的帖子', 'Open its post on the wall')}
           to={`/discover/wall/${encodeURIComponent(item.post.id)}`}
         />,
       );
@@ -205,10 +242,10 @@ export function WallItemDetail({ tab, targetType, id }: { tab: WallQueueTab; tar
 
     body = (
       <div className={insetGroups ? '' : 'px-3 pt-3'}>
-        <WallItemCard item={item} />
-        {can.outranked ? (
+        <WallItemCard item={item} mediaToken={queueMediaToken(query.data)} />
+        {can.access !== 'all' ? (
           <div className="pt-3">
-            <OutrankedNote />
+            <AccessNote access={can.access} />
           </div>
         ) : null}
         {cells.length > 0 ? <AdminGroup title={tr('更多操作', 'More')}>{cells}</AdminGroup> : null}
@@ -232,7 +269,7 @@ export function WallItemDetail({ tab, targetType, id }: { tab: WallQueueTab; tar
 
   return (
     <AdminScreen
-      title={targetType === 'comment' ? tr('评论', 'Comment') : tr('表白', 'Confession')}
+      title={targetType === 'comment' ? tr('评论', 'Comment') : tr('帖子', 'Post')}
       back={{ to: list, label: listLabel }}
       escapeTo={list}
       footer={footer}
@@ -262,6 +299,14 @@ export function WallItemDetail({ tab, targetType, id }: { tab: WallQueueTab; tar
           busy={busy === 'mute'}
           onClose={() => setSheet(null)}
           onConfirm={(days: WallMuteDays, reason: string) => decide(item, 'mute', () => actions.mute(item, days, reason), true)}
+        />
+      ) : null}
+      {item && sheet === 'move' && wallItemActions(item, role).move ? (
+        <WallMoveSheet
+          item={item}
+          busy={busy === 'move'}
+          onClose={() => setSheet(null)}
+          onConfirm={(target, reason) => decide(item, 'move', () => actions.move(item, target, reason), true)}
         />
       ) : null}
       {item && sheet === 'reveal' && wallItemActions(item, role).reveal ? <WallRevealSheet item={item} onClose={() => setSheet(null)} /> : null}

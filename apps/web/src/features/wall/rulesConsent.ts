@@ -8,26 +8,32 @@ import { useSessionStore } from '../../shared/session/store';
  * Agreeing is recorded when the box is ticked, not when a post goes up, so the flag never means "posted".
  * 本设备上的表白墙公约：公约是否已显示过，成员是否已勾选「我已阅读并遵守」。两者都是普通的设备标记，从不按成员区分，并且在登录成员改变时
  * （登录、退出、换成其他成员）一并清除，因此在共用的手机上，标记不会让下一个人知道上一个人在表白墙做过什么。
- * 同意在勾选时记录，而不是在帖子发出后记录，因此这个标记从不表示「发过表白」。
+ * 同意在勾选时记录，而不是在帖子发出后记录，因此这个标记从不表示「发过帖子」。
  */
 
 const RULES_SEEN = 'utmmsc.wall.rulesSeen';
 const RULES_AGREED = 'utmmsc.wall.rulesAgreed';
+/**
+ * The version of 表白墙公约 a flag records. v2 (the wall for every category) changed the rules, so a flag from v1 no
+ * longer counts and everyone sees the new rules once.
+ * 标记所对应的公约版本。v2（涵盖所有分类的表白墙）修改了公约，因此 v1 的标记不再有效，每个人都会再看一次新公约。
+ */
+const RULES_VERSION = '2';
 
 /** The rules were shown on this device since the member signed in; the first visit shows them. */
 /** 成员登录后本设备上已经显示过公约；第一次进入时会显示。 */
 export function wallRulesSeen(): boolean {
-  return safeLocalStorage.getItem(RULES_SEEN) === '1';
+  return safeLocalStorage.getItem(RULES_SEEN) === RULES_VERSION;
 }
 
 export function markWallRulesSeen(): void {
-  safeLocalStorage.setItem(RULES_SEEN, '1');
+  safeLocalStorage.setItem(RULES_SEEN, RULES_VERSION);
 }
 
 /** The member ticked 我已阅读并遵守 in the composer, so later posts skip the box until the member changes. */
-/** 成员已在写表白页面勾选「我已阅读并遵守」，在登录成员改变之前，之后发表白时不再需要勾选。 */
+/** 成员已在发帖页面勾选「我已阅读并遵守」，在登录成员改变之前，之后发帖时不再需要勾选。 */
 export function wallRulesAgreed(): boolean {
-  return safeLocalStorage.getItem(RULES_AGREED) === '1';
+  return safeLocalStorage.getItem(RULES_AGREED) === RULES_VERSION;
 }
 
 /** The box was ticked (true) or cleared again (false). Ticking it also counts as having seen the rules. */
@@ -37,7 +43,7 @@ export function setWallRulesAgreed(agreed: boolean): void {
     safeLocalStorage.removeItem(RULES_AGREED);
     return;
   }
-  safeLocalStorage.setItem(RULES_AGREED, '1');
+  safeLocalStorage.setItem(RULES_AGREED, RULES_VERSION);
   markWallRulesSeen();
 }
 

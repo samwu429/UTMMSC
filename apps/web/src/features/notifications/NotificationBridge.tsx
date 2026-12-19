@@ -32,8 +32,8 @@ function onMomentsHome(pathname: string): boolean {
 }
 
 /**
- * The confession `postId` is open, which shows a new comment itself, so a wall push about it needs no toast.
- * 表白 `postId` 正在打开，它会自己显示新的评论，因此关于它的表白墙推送不需要提示。
+ * The wall post `postId` is open, which shows a new comment itself, so a wall push about it needs no toast.
+ * 帖子 `postId` 正在打开，它会自己显示新的评论，因此关于它的表白墙推送不需要提示。
  */
 function onWallPost(pathname: string, postId: string): boolean {
   const prefix = `${WALL_HOME_PATH}/`;
@@ -48,9 +48,9 @@ function onWallPost(pathname: string, postId: string): boolean {
 }
 
 /**
- * A wall push means the 表白墙 badge is behind, and an open confession or 消息 may be too: the badge is forced to
+ * A wall push means the 表白墙 badge is behind, and an open post or 消息 may be too: the badge is forced to
  * refresh and the open wall page is told.
- * 收到表白墙推送说明表白墙角标已经过时，已打开的表白或「消息」也可能过时：强制刷新角标，并通知已打开的表白墙页面。
+ * 收到表白墙推送说明表白墙角标已经过时，已打开的帖子或「消息」也可能过时：强制刷新角标，并通知已打开的表白墙页面。
  */
 function wallPushArrived(postId: string | null): void {
   void useWallBadge

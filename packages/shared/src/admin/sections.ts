@@ -63,7 +63,7 @@ export const ADMIN_SECTIONS: readonly AdminSectionInfo[] = [
   { key: 'events', group: 'content', zh: '活动', en: 'Events', path: '/admin/events', badge: [] },
   { key: 'announcements', group: 'content', zh: '公告', en: 'Announcements', path: '/admin/announcements', badge: [] },
   { key: 'reports', group: 'safety', zh: '动态投诉', en: 'Update reports', path: '/admin/reports', badge: ['openReports'] },
-  { key: 'wall', group: 'safety', zh: '表白墙', en: 'Confession wall', path: '/admin/wall', badge: ['pendingWallPosts', 'openWallReports'] },
+  { key: 'wall', group: 'safety', zh: '表白墙', en: 'Campus wall', path: '/admin/wall', badge: ['pendingWallPosts', 'openWallReports'] },
 ];
 
 /** 入会申请: anyone who approves members. */

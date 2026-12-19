@@ -2,6 +2,7 @@ import type {
   WallDismissReportsBody,
   WallActionsResponse,
   WallModerationBody,
+  WallMoveBody,
   WallMuteBody,
   WallMutesResponse,
   WallQueueResponse,
@@ -46,10 +47,14 @@ type Ok = { ok: true };
 
 export const wallAdminApi = {
   /**
-   * One page of a queue tab, WALL_ADMIN_PAGE items. pending: oldest first; reports: most recent report first;
-   * hidden: newest first. Content the viewer wrote is left out of every tab and of the counts.
-   * 某个队列标签的一页，WALL_ADMIN_PAGE 条。pending：最早的在前；reports：最近被投诉的在前；hidden：最新的在前。
-   * 查看者自己写的内容不出现在任何标签和计数中。
+   * One page of a queue tab, WALL_ADMIN_PAGE items, with the moderator's wall media token for the images of the posts
+   * listed. pending: oldest first; reports: items with an urgent report first, then the most recently reported;
+   * hidden: newest first. Every moderator gets the same items and counts, so a gap between two lists never points at
+   * an author; each item's `access` says what this viewer may do with it (none for their own content, clearing for
+   * content signed by a member they do not outrank), and the server refuses the rest.
+   * 某个队列标签的一页，WALL_ADMIN_PAGE 条，并附带管理员的表白墙媒体令牌，用于显示所列帖子的图片。pending：最早的在前；reports：有紧急投诉的
+   * 在前，其次是最近被投诉的；hidden：最新的在前。每位管理员得到的条目和计数都相同，因此两份列表之间的差别永远不会指向某个作者；每一条的
+   * `access` 说明这位查看者能做什么（自己的内容为 none，职位不低于自己的成员实名发表的内容为 clearing），其余操作服务器会拒绝。
    */
   queue: (tab: WallQueueTab, cursor?: string | null) => api<WallQueueResponse>(withQuery(`${BASE}/queue`, { tab, cursor })),
   /** pending to published; the author is told. A post another moderator decided first is left alone. */
@@ -64,6 +69,14 @@ export const wallAdminApi = {
   /** hidden to published; reports are not reopened. */
   /** 已隐藏变为已上墙；不会重新打开投诉。 */
   restorePost: (postId: string) => api<Ok>(postPath(postId, 'restore'), { method: 'POST' }),
+  /**
+   * Files a post under another category and kind; fields the new category does not take are dropped, and the move is
+   * logged as move_post with the reason. 400 wall_move_identity for an anonymous post into a signed-only category,
+   * 400 wall_move_media for more images than the category takes; a signed post follows the tier rule.
+   * 把帖子移到另一个分类和小类；新分类不接受的字段会被丢弃，这次移动连同理由记录为 move_post。匿名帖移到只能实名的分类返回 400
+   * wall_move_identity，图片超过该分类上限返回 400 wall_move_media；实名帖遵循职位规则。
+   */
+  move: (postId: string, body: WallMoveBody) => api<Ok>(postPath(postId, 'move'), { method: 'POST', body }),
   /** 409 wall_pin_limit beyond WALL_PIN_MAX pinned posts. */
   /** 置顶超过 WALL_PIN_MAX 条时返回 409 wall_pin_limit。 */
   pin: (postId: string) => api<Ok>(postPath(postId, 'pin'), { method: 'POST' }),
@@ -85,10 +98,10 @@ export const wallAdminApi = {
   /**
    * The one route that names the author of anonymous content: wall.reveal only, a reason of WALL_REVEAL_REASON_MIN
    * code points or more, at most WALL_DAILY_REVEALS a day, logged as reveal_author before the member is returned.
-   * A signed comment is refused with wall_reveal_signed, since its author is already shown. The answer is shown in
-   * the sheet that asked for it and kept nowhere else.
+   * A signed post or comment is refused with wall_reveal_signed, since its author is already shown. The answer is
+   * shown in the sheet that asked for it and kept nowhere else.
    * 唯一会说出匿名内容作者的接口：只限 wall.reveal，理由至少 WALL_REVEAL_REASON_MIN 个字，每天最多 WALL_DAILY_REVEALS 次，
-   * 在返回成员之前先记录为 reveal_author。实名评论的作者已经显示，因此以 wall_reveal_signed 拒绝。结果只显示在发起查看的弹出层中，
+   * 在返回成员之前先记录为 reveal_author。实名帖子和实名评论的作者已经显示，因此以 wall_reveal_signed 拒绝。结果只显示在发起查看的弹出层中，
    * 不保存在任何其他地方。
    */
   reveal: (body: WallRevealBody) => api<WallRevealResponse>(`${BASE}/reveal`, { method: 'POST', body }),

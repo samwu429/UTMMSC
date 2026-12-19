@@ -1,5 +1,15 @@
-import { WALL_AUTO_HIDE_REPORTS, WALL_DAILY_REPORTS, wallExcerpt, type WallReportReason, type WallTargetType } from '@utmmsc/shared';
+import {
+  isUrgentWallReport,
+  WALL_AUTO_HIDE_REPORTS,
+  WALL_COMMENTS_PER_HOUR,
+  WALL_DAILY_REPORTS,
+  WALL_URGENT_HIDES_PER_DAY,
+  wallExcerpt,
+  type WallReportReason,
+  type WallTargetType,
+} from '@utmmsc/shared';
 import { randomId } from '../../domain/crypto/encoding';
+import { WALL_REPORT_CLEARING_ACTIONS, wallReporterJoinedBy } from '../../domain/wall/moderation';
 import type { PlannedWallNotice } from '../../domain/wall/notices';
 import type { WallCommentRecord } from '../../domain/wall/shape';
 import {
@@ -9,6 +19,7 @@ import {
   WALL_COMMENT_COLUMNS,
   WALL_COMMENT_JOINS,
   WALL_COMMENT_SHOWN,
+  WALL_POST_PUBLIC,
   wallMutedSql,
   type WallCommentRow,
 } from './wall-sql';
@@ -21,7 +32,9 @@ import {
  * 消息的收件人在 SQL 中从已保存的记录读取，或由接口的计划传入；从不返回给任何成员。
  */
 
-const PUBLISHED = (post: string) => `EXISTS (SELECT 1 FROM wall_posts WHERE id = ${post} AND status = 'published' AND deleted_at IS NULL)`;
+/** Post `post` is on the wall for everyone (WALL_POST_PUBLIC: published, not deleted, a signed one by an active author). */
+/** 帖子 `post` 对所有人都在墙上（WALL_POST_PUBLIC：已上墙、未删除，实名帖的作者仍在用）。 */
+const PUBLISHED = (post: string) => `EXISTS (SELECT 1 FROM wall_posts p WHERE p.id = ${post} AND ${WALL_POST_PUBLIC})`;
 
 /**
  * Sets the reader's 心动 to `liked` and recounts like_count in the same batch. Adding one also writes a like notice
@@ -99,24 +112,36 @@ export async function findReplyTargetAuthor(db: D1Database, postId: string, comm
   return row?.author_id ?? null;
 }
 
+/** Comments the member wrote since `since`, deleted ones included, for WALL_COMMENTS_PER_HOUR. */
+/** 成员自 `since` 以来写的评论数（包括已删除的），用于 WALL_COMMENTS_PER_HOUR。 */
+export async function countWallCommentsSince(db: D1Database, readerId: string, since: string): Promise<number> {
+  const row = await db.prepare('SELECT COUNT(*) AS n FROM wall_comments WHERE author_id = ?1 AND created_at > ?2').bind(readerId, since).first<{ n: number }>();
+  return Number(row?.n ?? 0);
+}
+
 export interface NewWallComment {
   postId: string;
   clientId: string;
   body: string;
-  /** Already forced to true on the reader's own post, where the alias is 0. */
-  /** 在读者自己的帖子上已强制为 true，此时称呼为 0。 */
+  /**
+   * Already forced on the reader's own post: true on an anonymous post, where the alias is 0, false on a signed one.
+   * 在读者自己的帖子上已强制决定：匿名帖为 true，此时称呼为 0；实名帖为 false。
+   */
   anonymous: boolean;
   replyToCommentId: string | null;
   notices: readonly PlannedWallNotice[];
   now: string;
+  /** The start of the hour WALL_COMMENTS_PER_HOUR counts. */
+  /** WALL_COMMENTS_PER_HOUR 统计的一小时的起点。 */
+  hourAgo: string;
 }
 
 /**
  * created: stored now. existing: this clientId already stored a comment (on `comment.postId`, which the route
- * compares). refused: the post stopped being published, the reader was muted or the comment answered went away
- * between the route's checks and the insert.
+ * compares). refused: the post stopped being published, the reader was muted, reached WALL_COMMENTS_PER_HOUR or the
+ * comment answered went away between the route's checks and the insert.
  * created：本次保存。existing：这个 clientId 已经保存过评论（其帖子为 `comment.postId`，由接口比较）。
- * refused：在接口检查与写入之间，帖子不再上墙、读者被禁言或被回复的评论已不存在。
+ * refused：在接口检查与写入之间，帖子不再上墙、读者被禁言、达到 WALL_COMMENTS_PER_HOUR 或被回复的评论已不存在。
  */
 export type InsertWallCommentResult = { status: 'created' | 'existing'; comment: WallCommentRecord; commentCount: number } | { status: 'refused' };
 
@@ -129,10 +154,24 @@ export type InsertWallCommentResult = { status: 'created' | 'existing'; comment:
  */
 export async function insertWallComment(db: D1Database, readerId: string, comment: NewWallComment): Promise<InsertWallCommentResult> {
   const id = randomId('wcm');
-  // Shared by the alias and the comment inserts: ?1 reader, ?2 post, ?4 now, ?5 the comment answered.
-  // 称呼和评论两条写入共用：?1 读者，?2 帖子，?4 当前时间，?5 被回复的评论。
+  // Shared by the alias and the comment inserts: ?1 reader, ?2 post, ?4 now, ?5 the comment answered, ?9 an hour ago,
+  // ?10 the hourly cap. Both statements bind all ten.
+  // 称呼和评论两条写入共用：?1 读者，?2 帖子，?4 当前时间，?5 被回复的评论，?9 一小时前，?10 每小时上限。两条语句都绑定全部十个参数。
   const guard = `${PUBLISHED('?2')} AND NOT ${wallMutedSql('?1', '?4')}
-    AND (?5 IS NULL OR EXISTS (SELECT 1 FROM wall_comments WHERE id = ?5 AND post_id = ?2 AND deleted_at IS NULL AND hidden_at IS NULL))`;
+    AND (?5 IS NULL OR EXISTS (SELECT 1 FROM wall_comments WHERE id = ?5 AND post_id = ?2 AND deleted_at IS NULL AND hidden_at IS NULL))
+    AND (SELECT COUNT(*) FROM wall_comments WHERE author_id = ?1 AND created_at > ?9) < ?10`;
+  const values = [
+    readerId,
+    comment.postId,
+    id,
+    comment.now,
+    comment.replyToCommentId,
+    comment.clientId,
+    comment.anonymous ? 1 : 0,
+    comment.body,
+    comment.hourAgo,
+    WALL_COMMENTS_PER_HOUR,
+  ];
   const statements: D1PreparedStatement[] = [];
   if (comment.anonymous) {
     statements.push(
@@ -143,7 +182,7 @@ export async function insertWallComment(db: D1Database, readerId: string, commen
              ELSE (SELECT COALESCE(MAX(alias), 0) + 1 FROM wall_aliases WHERE post_id = ?2) END
            WHERE ${guard}`,
         )
-        .bind(readerId, comment.postId, id, comment.now, comment.replyToCommentId),
+        .bind(...values),
     );
   }
   statements.push(
@@ -154,7 +193,7 @@ export async function insertWallComment(db: D1Database, readerId: string, commen
          WHERE ${guard}
          ON CONFLICT (author_id, client_id) DO NOTHING`,
       )
-      .bind(readerId, comment.postId, id, comment.now, comment.replyToCommentId, comment.clientId, comment.anonymous ? 1 : 0, comment.body),
+      .bind(...values),
   );
   for (const notice of comment.notices) {
     statements.push(
@@ -230,11 +269,12 @@ export type InsertWallReportResult = { status: 'filed'; autoHidden: boolean } | 
 
 /**
  * Whether item `id` (a SQL placeholder) can still be reported. The route checked it, but the post may be deleted or
- * hidden, or the comment deleted or hidden, before the batch runs. A post must be published and not deleted; a comment
- * must be shown (WALL_COMMENT_SHOWN), not hidden, and on such a post. The report and the automatic hide both repeat
- * it, so nothing is filed or hidden, and nobody is notified, for content no member can see any more.
+ * hidden, or the comment deleted or hidden, before the batch runs. A post must be on the wall for everyone
+ * (WALL_POST_PUBLIC); a comment must be shown (WALL_COMMENT_SHOWN), not hidden, and on such a post. The report and the
+ * automatic hide both repeat it, so nothing is filed or hidden, and nobody is notified, for content no member can see
+ * any more.
  * 内容 `id`（SQL 占位符）是否仍可被投诉。接口已经检查过，但在批次执行之前，帖子可能已被删除或隐藏，评论也可能已被删除或隐藏。
- * 帖子必须已上墙且未删除；评论必须仍在显示（WALL_COMMENT_SHOWN）、未隐藏，且所在帖子满足同样的条件。投诉和自动隐藏都重复这一检查，
+ * 帖子必须对所有人都在墙上（WALL_POST_PUBLIC）；评论必须仍在显示（WALL_COMMENT_SHOWN）、未隐藏，且所在帖子满足同样的条件。投诉和自动隐藏都重复这一检查，
  * 因此不会为已经没有成员能看到的内容提交投诉、执行隐藏或发出通知。
  */
 function reportableSql(targetType: WallTargetType, id: string): string {
@@ -244,16 +284,53 @@ function reportableSql(targetType: WallTargetType, id: string): string {
 }
 
 /**
- * Files a report and, in the same batch, hides the item automatically once WALL_AUTO_HIDE_REPORTS distinct members
- * have open reports on it. Both are guarded by reportableSql. The auto_hide log row (actor and reason NULL) is the
- * guard of the hide: it is written only while the item is still reportable and the threshold is met, and the hidden
- * notice to the author (read from the item inside SQL) and the hide itself follow only if it was, so it fires once.
- * No person acted, so nothing stores a reason: the item and the notice are marked auto_hidden instead, which the
- * responses send as `auto`. A post hidden this way is also unpinned.
- * 提交投诉，并在同一批次中，当 WALL_AUTO_HIDE_REPORTS 位不同成员对内容有未处理投诉时自动隐藏它。两者都受 reportableSql 保护。
- * auto_hide 记录（actor 和 reason 为 NULL）是隐藏的保护条件：只有内容仍可投诉且达到阈值时才写入；之后给作者的 hidden 消息
- * （收件人在 SQL 中从内容读取）和隐藏本身都只在它写入后执行，因此只触发一次。没有人执行操作，所以不保存理由：内容和消息改为标记
- * auto_hidden，响应中以 `auto` 发出。以这种方式隐藏的帖子也会取消置顶。
+ * The two ways a report hides its item, as SQL over the parameters of the auto_hide inserts: ?1 the action id, ?2 the
+ * target type, ?3 the target id, ?4 the reporter, ?7 the report just filed, ?8 the latest join time that counts
+ * (wallReporterJoinedBy), ?9 a day ago, ?10 the cap of the branch. Both need the report to have been filed by this
+ * batch. They are shouldAutoHide written in SQL, branch for branch; the SQL tests hold the two together.
+ * 投诉隐藏内容的两种方式，以自动隐藏写入语句的参数写成 SQL：?1 记录 id，?2 目标类型，?3 目标 id，?4 投诉人，?7 刚提交的投诉，
+ * ?8 计入所需的最晚加入时间（wallReporterJoinedBy），?9 一天前，?10 该分支的上限。两者都要求投诉已由本批次提交。
+ * 它们是逐个分支用 SQL 写出的 shouldAutoHide；SQL 测试确保两者一致。
+ */
+const FILED = 'EXISTS (SELECT 1 FROM wall_reports WHERE id = ?7)';
+/**
+ * urgent: the reporter counts (joined by ?8), fewer than ?10 (WALL_URGENT_HIDES_PER_DAY) of their reports hid an item
+ * on their own since ?9, and no earlier report of theirs on this item was dismissed.
+ * urgent：投诉人计入（在 ?8 之前加入），其投诉自 ?9 以来单独隐藏的内容少于 ?10（WALL_URGENT_HIDES_PER_DAY）条，且其此前对这条内容的投诉没有被驳回过。
+ */
+const URGENT_HIDE = `${FILED}
+  AND EXISTS (SELECT 1 FROM members WHERE id = ?4 AND created_at <= ?8)
+  AND (SELECT COUNT(*) FROM wall_reports WHERE reporter_id = ?4 AND triggered_hide = 1 AND created_at > ?9) < ?10
+  AND NOT EXISTS (SELECT 1 FROM wall_reports WHERE reporter_id = ?4 AND target_type = ?2 AND target_id = ?3 AND status = 'dismissed')`;
+/**
+ * reports: the urgent branch did not already log ?1, at least ?10 (WALL_AUTO_HIDE_REPORTS) members who count have open
+ * reports on the item (one each, by the wall_reports_open index), and no moderator cleared it of reports
+ * (WALL_REPORT_CLEARING_ACTIONS: an approval before it was published does not count).
+ * reports：urgent 分支尚未写入 ?1，至少 ?10（WALL_AUTO_HIDE_REPORTS）位计入的成员对该内容有未处理投诉（wall_reports_open 索引保证每人一条），
+ * 且没有管理员处理过它的投诉（WALL_REPORT_CLEARING_ACTIONS：发布前的审核通过不算）。
+ */
+const REPORTS_HIDE = `${FILED}
+  AND NOT EXISTS (SELECT 1 FROM wall_actions WHERE id = ?1)
+  AND (SELECT COUNT(*) FROM wall_reports r JOIN members rm ON rm.id = r.reporter_id
+    WHERE r.target_type = ?2 AND r.target_id = ?3 AND r.status = 'open' AND rm.created_at <= ?8) >= ?10
+  AND NOT EXISTS (SELECT 1 FROM wall_actions WHERE target_type = ?2 AND target_id = ?3
+    AND action IN (${WALL_REPORT_CLEARING_ACTIONS.map((action) => `'${action}'`).join(', ')}))`;
+
+/**
+ * Files a report and, in the same batch, hides the item automatically when shouldAutoHide says so: at once for an
+ * urgent reason (and then marks this report triggered_hide, which the reporter's daily cap counts), or once
+ * WALL_AUTO_HIDE_REPORTS members who joined at least WALL_REPORTER_MIN_DAYS ago have open reports on an item no
+ * moderator cleared. A report from a newer member is filed all the same; it just never hides anything. Everything is
+ * guarded by reportableSql. The auto_hide log row (actor and reason NULL) is the guard of the hide: the urgent branch
+ * tries first, the reports branch only while that one wrote nothing, and the hidden notice to the author (read from
+ * the item inside SQL) and the hide itself follow only if one of them did, so it fires once. No person acted, so
+ * nothing stores a reason: the item and the notice are marked auto_hidden instead, which the responses send as
+ * `auto`. A post hidden this way is also unpinned.
+ * 提交投诉，并在同一批次中按 shouldAutoHide 的判断自动隐藏内容：紧急原因立即隐藏（并把这条投诉标记为 triggered_hide，计入投诉人的每日上限），
+ * 或者当 WALL_AUTO_HIDE_REPORTS 位加入满 WALL_REPORTER_MIN_DAYS 天的成员对一条管理员未处理过的内容有未处理投诉时隐藏。较新成员的投诉同样会被提交，
+ * 只是从不隐藏任何内容。所有操作都受 reportableSql 保护。auto_hide 记录（actor 和 reason 为 NULL）是隐藏的保护条件：先尝试 urgent 分支，
+ * 只有它没有写入时才尝试 reports 分支；之后给作者的 hidden 消息（收件人在 SQL 中从内容读取）和隐藏本身都只在其中之一写入后执行，因此只触发一次。
+ * 没有人执行操作，所以不保存理由：内容和消息改为标记 auto_hidden，响应中以 `auto` 发出。以这种方式隐藏的帖子也会取消置顶。
  */
 export async function insertWallReport(
   db: D1Database,
@@ -267,6 +344,7 @@ export async function insertWallReport(
   const actionId = randomId('wac');
   const noticeId = randomId('wnt');
   const excerpt = wallExcerpt(target.body);
+  const joinedBy = wallReporterJoinedBy(new Date(now));
   const statements: D1PreparedStatement[] = [
     db
       .prepare(
@@ -278,17 +356,29 @@ export async function insertWallReport(
       )
       .bind(readerId, reportId, target.targetType, target.targetId, target.postId, report.reason, report.note, target.body, now, since, WALL_DAILY_REPORTS),
   ];
-  const openCount = `(SELECT COUNT(*) FROM wall_reports WHERE target_type = ?2 AND target_id = ?3 AND status = 'open') >= ?4`;
+  // The log row of the hide, written only WHERE `guard` holds; ?1..?10 as URGENT_HIDE and REPORTS_HIDE describe.
+  // 隐藏的记录，只在 `guard` 成立时写入；?1..?10 的含义见 URGENT_HIDE 和 REPORTS_HIDE。
+  const hideLog = (guard: string, cap: number) => {
+    const sql =
+      target.targetType === 'post'
+        ? `INSERT INTO wall_actions (id, actor_id, action, target_type, target_id, post_id, excerpt, reason, created_at)
+           SELECT ?1, NULL, 'auto_hide', ?2, x.id, x.id, ?5, NULL, ?6 FROM wall_posts x
+           WHERE x.id = ?3 AND ${reportableSql('post', '?3')} AND ${guard}`
+        : `INSERT INTO wall_actions (id, actor_id, action, target_type, target_id, post_id, excerpt, reason, created_at)
+           SELECT ?1, NULL, 'auto_hide', ?2, x.id, x.post_id, ?5, NULL, ?6 FROM wall_comments x
+           WHERE x.id = ?3 AND ${reportableSql('comment', '?3')} AND ${guard}`;
+    return db.prepare(sql).bind(actionId, target.targetType, target.targetId, readerId, excerpt, now, reportId, joinedBy, since, cap);
+  };
   const logged = 'EXISTS (SELECT 1 FROM wall_actions WHERE id = ?1)';
+  if (isUrgentWallReport(report.reason)) {
+    statements.push(
+      hideLog(URGENT_HIDE, WALL_URGENT_HIDES_PER_DAY),
+      db.prepare(`UPDATE wall_reports SET triggered_hide = 1 WHERE id = ?2 AND ${logged}`).bind(actionId, reportId),
+    );
+  }
+  statements.push(hideLog(REPORTS_HIDE, WALL_AUTO_HIDE_REPORTS));
   if (target.targetType === 'post') {
     statements.push(
-      db
-        .prepare(
-          `INSERT INTO wall_actions (id, actor_id, action, target_type, target_id, post_id, excerpt, reason, created_at)
-           SELECT ?1, NULL, 'auto_hide', ?2, p.id, p.id, ?5, NULL, ?6 FROM wall_posts p
-           WHERE p.id = ?3 AND ${reportableSql('post', '?3')} AND ${openCount}`,
-        )
-        .bind(actionId, 'post', target.targetId, WALL_AUTO_HIDE_REPORTS, excerpt, now),
       db
         .prepare(
           `INSERT INTO wall_notices (id, recipient_id, kind, post_id, auto_hidden, created_at)
@@ -305,13 +395,6 @@ export async function insertWallReport(
     );
   } else {
     statements.push(
-      db
-        .prepare(
-          `INSERT INTO wall_actions (id, actor_id, action, target_type, target_id, post_id, excerpt, reason, created_at)
-           SELECT ?1, NULL, 'auto_hide', ?2, x.id, x.post_id, ?5, NULL, ?6 FROM wall_comments x
-           WHERE x.id = ?3 AND ${reportableSql('comment', '?3')} AND ${openCount}`,
-        )
-        .bind(actionId, 'comment', target.targetId, WALL_AUTO_HIDE_REPORTS, excerpt, now),
       db
         .prepare(
           `INSERT INTO wall_notices (id, recipient_id, kind, post_id, comment_id, auto_hidden, created_at)

@@ -58,6 +58,10 @@ const TABLE = [
   'GET /posts/mine',
   'GET /posts/:id',
   'DELETE /posts/:id',
+  'POST /posts/:id/resolve',
+  'POST /posts/:id/bump',
+  'GET /search',
+  'POST /media',
   'POST /posts/:id/like',
   'POST /posts/:id/comments',
   'DELETE /comments/:id',
@@ -72,6 +76,7 @@ const TABLE = [
   'POST /moderation/posts/:id/restore',
   'POST /moderation/posts/:id/pin',
   'POST /moderation/posts/:id/unpin',
+  'POST /moderation/posts/:id/move',
   'POST /moderation/comments/:id/hide',
   'POST /moderation/comments/:id/restore',
   'POST /moderation/reports/dismiss',
@@ -197,8 +202,12 @@ const codeOf = (result: Sent<unknown>) => ((result.json as { error?: { code?: st
 let clientSeq = 0;
 const cid = () => `cid_wall_${(clientSeq += 1).toString().padStart(6, '0')}`;
 
+/** The fields of an anonymous 表白 · 表白, the kind every post was before v2. */
+/** 匿名的「表白 · 表白」帖子的字段，也就是 v2 之前所有帖子的类型。 */
+const CRUSH = { category: 'crush', kind: 'confess', anonymous: true } as const;
+
 async function publish(member: MemberRow, body = '喜欢你很久了', extra: Record<string, unknown> = {}) {
-  const result = await send<CreateWallPostResponse>(member, 'POST', '/posts', { clientId: cid(), body, theme: 'plum', ...extra });
+  const result = await send<CreateWallPostResponse>(member, 'POST', '/posts', { ...CRUSH, clientId: cid(), body, theme: 'plum', ...extra });
   if (result.status !== 201) throw new Error(`publish failed: ${result.text}`);
   return result.json.post;
 }
@@ -246,11 +255,11 @@ describe.skipIf(!sqlite)('posting', () => {
   it('publishes onto the wall with the author as alias 0, and returns the first post on a retry', async () => {
     const author = await signIn();
     const clientId = cid();
-    const first = await send<CreateWallPostResponse>(author, 'POST', '/posts', { clientId, body: ' 喜欢你 ', to: '三楼的你', theme: 'sage' });
+    const first = await send<CreateWallPostResponse>(author, 'POST', '/posts', { ...CRUSH, clientId, body: ' 喜欢你 ', to: '三楼的你', theme: 'sage' });
     expect(first.status).toBe(201);
     expect(first.json.post).toMatchObject({ body: '喜欢你', to: '三楼的你', theme: 'sage', status: 'published', isMine: true, clientId, canDelete: true, canReport: false });
     expect(d1.rows('SELECT member_id, alias FROM wall_aliases WHERE post_id = ?', first.json.post.id)).toEqual([{ member_id: author.id, alias: 0 }]);
-    const again = await send<CreateWallPostResponse>(author, 'POST', '/posts', { clientId, body: '别的', theme: 'plum' });
+    const again = await send<CreateWallPostResponse>(author, 'POST', '/posts', { ...CRUSH, clientId, body: '别的', theme: 'plum' });
     expect(again.status).toBe(200);
     expect(again.json.post.id).toBe(first.json.post.id);
     expect(count('SELECT count(*) AS n FROM wall_posts')).toBe(1);
@@ -259,10 +268,10 @@ describe.skipIf(!sqlite)('posting', () => {
   it('holds a post with contact details for a moderator, and every post while 发布前审核 is on', async () => {
     const author = await signIn();
     const held = await publish(author, '加我微信 abc_12345');
-    expect(held).toMatchObject({ status: 'pending', holdReason: 'contact' });
+    expect(held).toMatchObject({ status: 'pending', holds: ['contact'] });
     d1.rows("INSERT INTO wall_settings (key, value, updated_at) VALUES ('review_mode', 'all', '2026-01-01T00:00:00.000Z')");
-    expect(await publish(author, '普通的表白')).toMatchObject({ status: 'pending', holdReason: 'review' });
-    expect(await publish(author, '电话 13812345678')).toMatchObject({ status: 'pending', holdReason: 'contact' });
+    expect(await publish(author, '普通的表白')).toMatchObject({ status: 'pending', holds: ['review'] });
+    expect(await publish(author, '电话 13812345678')).toMatchObject({ status: 'pending', holds: ['contact', 'review'] });
     const other = await signIn();
     const feed = await send<WallFeedResponse>(other, 'GET', '/posts');
     expect(feed.json.posts).toEqual([]);
@@ -272,15 +281,15 @@ describe.skipIf(!sqlite)('posting', () => {
   it('refuses a muted member with 403, but still replays a retry', async () => {
     const author = await signIn();
     const clientId = cid();
-    expect((await send(author, 'POST', '/posts', { clientId, body: '第一条', theme: 'plum' })).status).toBe(201);
+    expect((await send(author, 'POST', '/posts', { ...CRUSH, clientId, body: '第一条', theme: 'plum' })).status).toBe(201);
     d1.rows(
       "INSERT INTO wall_mutes (id, member_id, target_type, target_id, post_id, excerpt, until, reason, created_at) VALUES ('wmu_x', ?, 'post', 'x', 'x', 'x', NULL, '骚扰', '2026-01-01T00:00:00.000Z')",
       author.id,
     );
-    const refused = await send(author, 'POST', '/posts', { clientId: cid(), body: '第二条', theme: 'plum' });
+    const refused = await send(author, 'POST', '/posts', { ...CRUSH, clientId: cid(), body: '第二条', theme: 'plum' });
     expect(refused.status).toBe(403);
-    expect(refused.json).toEqual({ error: { code: 'wall_muted', message: '你已被禁言，暂时不能发表白、评论或心动' } });
-    expect((await send(author, 'POST', '/posts', { clientId, body: '第一条', theme: 'plum' })).status).toBe(200);
+    expect(refused.json).toEqual({ error: { code: 'wall_muted', message: '你已被禁言，暂时不能发帖、评论或心动' } });
+    expect((await send(author, 'POST', '/posts', { ...CRUSH, clientId, body: '第一条', theme: 'plum' })).status).toBe(200);
     const feed = await send<WallFeedResponse>(author, 'GET', '/posts');
     expect(feed.json.viewer).toMatchObject({ mutedUntil: 'forever', muteReason: '骚扰' });
     expect(feed.json.posts[0]?.canInteract).toBe(false);
@@ -291,7 +300,7 @@ describe.skipIf(!sqlite)('posting', () => {
     const first = await publish(author, '会删掉的');
     expect((await send(author, 'DELETE', `/posts/${first.id}`)).status).toBe(200);
     for (let i = 1; i < WALL_DAILY_POSTS; i += 1) await publish(author, `第 ${i} 条`);
-    const capped = await send(author, 'POST', '/posts', { clientId: cid(), body: '再来一条', theme: 'plum' });
+    const capped = await send(author, 'POST', '/posts', { ...CRUSH, clientId: cid(), body: '再来一条', theme: 'plum' });
     expect(capped.status).toBe(429);
     expect(codeOf(capped)).toBe('wall_daily_limit');
     expect((await send<WallFeedResponse>(author, 'GET', '/posts')).json.viewer.postsLeft).toBe(0);
@@ -299,13 +308,13 @@ describe.skipIf(!sqlite)('posting', () => {
 
   it('refuses bad input with the table codes', async () => {
     const author = await signIn();
-    const theme = await send(author, 'POST', '/posts', { clientId: cid(), body: '你好', theme: 'gold' });
+    const theme = await send(author, 'POST', '/posts', { ...CRUSH, clientId: cid(), body: '你好', theme: 'gold' });
     expect([theme.status, codeOf(theme)]).toEqual([400, 'wall_theme_invalid']);
-    const empty = await send(author, 'POST', '/posts', { clientId: cid(), body: '  ', theme: 'plum' });
+    const empty = await send(author, 'POST', '/posts', { ...CRUSH, clientId: cid(), body: '  ', theme: 'plum' });
     expect([empty.status, codeOf(empty)]).toEqual([400, 'wall_text_empty']);
-    const long = await send(author, 'POST', '/posts', { clientId: cid(), body: '字'.repeat(501), theme: 'plum' });
+    const long = await send(author, 'POST', '/posts', { ...CRUSH, clientId: cid(), body: '字'.repeat(1001), theme: 'plum' });
     expect([long.status, codeOf(long)]).toEqual([400, 'wall_text_too_long']);
-    const to = await send(author, 'POST', '/posts', { clientId: cid(), body: '你好', to: '人'.repeat(25), theme: 'plum' });
+    const to = await send(author, 'POST', '/posts', { ...CRUSH, clientId: cid(), body: '你好', to: '人'.repeat(25), theme: 'plum' });
     expect([to.status, codeOf(to)]).toEqual([400, 'wall_to_too_long']);
   });
 });
@@ -326,13 +335,13 @@ describe.skipIf(!sqlite)('visibility', () => {
       expect(answer.status).toBe(404);
       expect(answer.text).toBe(answers[0]?.text);
     }
-    expect(answers[0]?.json).toEqual({ error: { code: 'wall_post_not_found', message: '这条表白不存在或已被隐藏' } });
+    expect(answers[0]?.json).toEqual({ error: { code: 'wall_post_not_found', message: '这条帖子不存在或已被隐藏' } });
     // The author still opens their own, deleted excepted; a moderator opens any status.
     // 作者仍能打开自己的帖子（已删除的除外）；管理员可以打开任何状态的帖子。
     for (const id of [pending.id, hidden.id, rejected.id]) expect((await send(author, 'GET', `/posts/${id}`)).status).toBe(200);
     expect((await send(author, 'GET', `/posts/${deleted.id}`)).status).toBe(404);
     const moderator = await signIn('head_publicity');
-    expect((await send<WallPostResponse>(moderator, 'GET', `/posts/${pending.id}`)).json.post).toMatchObject({ status: 'pending', holdReason: 'contact', canModerate: true });
+    expect((await send<WallPostResponse>(moderator, 'GET', `/posts/${pending.id}`)).json.post).toMatchObject({ status: 'pending', holds: ['contact'], canModerate: true });
     expect((await send(moderator, 'GET', `/posts/${deleted.id}`)).status).toBe(404);
     const mine = await send<WallMineResponse>(author, 'GET', '/posts/mine');
     expect(mine.json.posts.map((post) => post.id).sort()).toEqual([pending.id, hidden.id, rejected.id].sort());
@@ -800,7 +809,7 @@ describe.skipIf(!sqlite)('moderation', () => {
     expect(codeOf(await send(moderator, 'POST', '/moderation/posts/wps_missing/hide'))).toBe('wall_post_not_found');
   });
 
-  it('keeps the viewer own content out of the queue and its counts', async () => {
+  it('lists the viewer\'s own content and counts it as for every other moderator, with access none', async () => {
     const one = await signIn('head_publicity');
     const two = await signIn('secretary_general');
     const author = await signIn();
@@ -809,15 +818,21 @@ describe.skipIf(!sqlite)('moderation', () => {
     const reported = await publish(one, '被投诉的');
     await reportAs('post', reported.id);
     const queueOf = async (member: MemberRow, tab: string) =>
-      (await send<WallQueueResponse>(member, 'GET', `/moderation/queue?tab=${tab}`)).json.items.map((item) => item.post.id);
-    expect(await queueOf(one, 'pending')).toEqual([theirs.id]);
-    expect((await queueOf(two, 'pending')).sort()).toEqual([mine.id, theirs.id].sort());
-    expect(await queueOf(one, 'reports')).toEqual([]);
-    expect(await queueOf(two, 'reports')).toEqual([reported.id]);
+      Object.fromEntries((await send<WallQueueResponse>(member, 'GET', `/moderation/queue?tab=${tab}`)).json.items.map((item) => [item.post.id, item.access]));
+    // Leaving their own items out would tell anyone comparing two moderators' screens who wrote an anonymous post.
+    // 如果不列出自己的内容，任何人比较两位管理员的屏幕就能知道匿名帖是谁写的。
+    expect(await queueOf(one, 'pending')).toEqual({ [mine.id]: 'none', [theirs.id]: 'all' });
+    expect(await queueOf(two, 'pending')).toEqual({ [mine.id]: 'all', [theirs.id]: 'all' });
+    expect(await queueOf(one, 'reports')).toEqual({ [reported.id]: 'none' });
+    expect(await queueOf(two, 'reports')).toEqual({ [reported.id]: 'all' });
+    const counts = (member: MemberRow) => loadAdminCounts(d1.db, ['pendingWallPosts', 'openWallReports'], { viewerId: member.id, viewerRole: viewedRole(member), now: new Date().toISOString() });
+    expect(await counts(one)).toEqual({ pendingWallPosts: 2, openWallReports: 1 });
+    expect(await counts(two)).toEqual(await counts(one));
     expect(codeOf(await send(one, 'GET', '/moderation/queue?tab=all'))).toBe('wall_invalid_query');
     await send(two, 'POST', `/moderation/posts/${reported.id}/hide`);
-    expect(await queueOf(one, 'hidden')).toEqual([]);
-    expect(await queueOf(two, 'hidden')).toEqual([reported.id]);
+    expect(await queueOf(one, 'hidden')).toEqual({ [reported.id]: 'none' });
+    expect(await queueOf(two, 'hidden')).toEqual({ [reported.id]: 'all' });
+    expect(codeOf(await send(one, 'POST', `/moderation/posts/${reported.id}/restore`))).toBe('wall_moderation_own');
   });
 
   /** Every item on one tab of a viewer's queue (comments by their own id), on one page. */
@@ -836,7 +851,7 @@ describe.skipIf(!sqlite)('moderation', () => {
     return counts.openWallReports;
   }
 
-  it('leaves signed comments by the viewer tier or above out of the reports and hidden tabs and their count, never anonymous items', async () => {
+  it('lists signed comments by the viewer tier or above for clearing only, and anonymous items with full access', async () => {
     const author = await signIn();
     const signers = { president: await signIn('president'), head: await signIn('head_events'), student: await signIn(), admin: await signIn('superadmin') };
     const publicity = await signIn('head_publicity');
@@ -858,39 +873,55 @@ describe.skipIf(!sqlite)('moderation', () => {
     await reportAs('comment', anonymousComment);
     await reportAs('post', anonymousPost);
 
-    // 宣传部长 (tier 1) loses the head's and everyone above; the presidium keeps the head's; the system admin sees all.
-    // 宣传部长（档位 1）看不到部长及以上的实名评论；主席团能看到部长的；系统管理员能看到全部。
-    const expected = new Map<MemberRow, string[]>([
+    // Every viewer gets every item. 宣传部长 (tier 1) has full access to the student's comment and the anonymous items
+    // only; the presidium to the head's too; the system admin to all.
+    // 每位查看者都能看到全部内容。宣传部长（档位 1）只对同学的评论和匿名内容有完整权限；主席团对部长的评论也有；系统管理员对全部都有。
+    const every = [...Object.values(signed), anonymousComment, anonymousPost].sort();
+    const full = new Map<MemberRow, string[]>([
       [publicity, [signed.student, anonymousComment, anonymousPost]],
       [secretary, [signed.student, signed.head, anonymousComment, anonymousPost]],
       [president, [signed.student, signed.head, anonymousComment, anonymousPost]],
-      [admin, [...Object.values(signed), anonymousComment, anonymousPost]],
+      [admin, every],
     ]);
-    for (const [viewer, ids] of expected) {
+    const accessOf = (items: WallQueueResponse['items']) => Object.fromEntries(items.map((item) => [item.comment?.id ?? item.post.id, item.access]));
+    const expectedAccess = (ids: string[]) => Object.fromEntries(every.map((id) => [id, ids.includes(id) ? 'all' : 'clearing']));
+    for (const [viewer, ids] of full) {
       const reports = await tabOf(viewer, 'reports');
-      expect(reports.ids, viewer.role).toEqual([...ids].sort());
-      expect(await openWallReportsOf(viewer), viewer.role).toBe(ids.length);
-      // Everything listed is something the viewer can act on, and every signed comment left out is one they never could.
-      // 列出的每一项查看者都能处理；被排除的每条实名评论查看者都无权处理。
-      for (const item of reports.items) expect(item.comment ? item.comment.canModerate : item.post.canModerate).toBe(true);
+      expect(reports.ids, viewer.role).toEqual(every);
+      expect(await openWallReportsOf(viewer), viewer.role).toBe(every.length);
+      expect(accessOf(reports.items), viewer.role).toEqual(expectedAccess(ids));
+      // canModerate on the item says the same as access, and the routes agree with both.
+      // 内容上的 canModerate 与 access 一致，接口的判断也与两者一致。
+      for (const item of reports.items) expect(item.comment ? item.comment.canModerate : item.post.canModerate).toBe(item.access === 'all');
       for (const id of Object.values(signed).filter((each) => !ids.includes(each))) {
         expect(codeOf(await send(viewer, 'POST', `/moderation/comments/${id}/hide`)), viewer.role).toBe('wall_moderation_outranked');
       }
     }
-    expect((await tabOf(publicity, 'reports')).text).not.toContain(signers.president.id);
+    // The anonymous items never name the president, whoever looks.
+    // 无论谁查看，匿名内容都不会透露主席的身份。
+    const anonymousItems = (await tabOf(publicity, 'reports')).items.filter((item) => [anonymousComment, anonymousPost].includes(item.comment?.id ?? item.post.id));
+    expect(anonymousItems).toHaveLength(2);
+    expect(JSON.stringify(anonymousItems)).not.toContain(signers.president.id);
 
     for (const id of [...Object.values(signed), anonymousComment]) expect((await send(admin, 'POST', `/moderation/comments/${id}/hide`)).status).toBe(200);
     expect((await send(admin, 'POST', `/moderation/posts/${anonymousPost}/hide`)).status).toBe(200);
-    for (const [viewer, ids] of expected) {
+    for (const [viewer, ids] of full) {
       const hidden = await tabOf(viewer, 'hidden');
-      expect(hidden.ids, viewer.role).toEqual([...ids].sort());
-      for (const item of hidden.items) expect(item.comment ? item.comment.canModerate : item.post.canModerate).toBe(true);
+      expect(hidden.ids, viewer.role).toEqual(every);
+      expect(accessOf(hidden.items), viewer.role).toEqual(expectedAccess(ids));
       expect((await tabOf(viewer, 'reports')).ids).toEqual([]);
       expect(await openWallReportsOf(viewer)).toBe(0);
     }
+    // A person (the system admin) hid the president's signed comment, so 宣传部长 cannot undo it; once reports are what
+    // hid it, restoring is a clearing action they may take.
+    // 主席的实名评论是人工（系统管理员）隐藏的，因此宣传部长不能撤销；当隐藏是由投诉造成时，恢复属于放行或恢复类操作，宣传部长可以执行。
+    expect(codeOf(await send(publicity, 'POST', `/moderation/comments/${signed.president}/restore`))).toBe('wall_moderation_outranked');
+    d1.rows('UPDATE wall_comments SET auto_hidden = 1, hidden_reason = NULL WHERE id = ?', signed.president);
+    expect((await send(publicity, 'POST', `/moderation/comments/${signed.president}/restore`)).status).toBe(200);
+    expect((await tabOf(admin, 'hidden')).ids).not.toContain(signed.president);
   });
 
-  it('filters the queue and its count exactly by decideWallModeration, for every moderator role and every signer role', async () => {
+  it('lists every comment for every moderator role, with access exactly by decideWallModeration for every signer role', async () => {
     const author = await signIn();
     const admin = await signIn('superadmin');
     const post = await publish(author);
@@ -905,14 +936,23 @@ describe.skipIf(!sqlite)('moderation', () => {
     const viewers: MemberRow[] = [];
     for (const role of ROLES.filter(canModerateWall)) viewers.push(await signIn(role));
     expect(viewers.map((viewer) => viewer.role)).toEqual(['head_publicity', 'secretary_general', 'president', 'superadmin']);
+    const every = [...signed.keys(), ...anonymous].sort();
     const expectedFor = (role: Role) =>
-      [...anonymous, ...[...signed].filter(([, signer]) => decideWallModeration({ actorRole: role, own: false, signedAuthorRole: signer }) === 'ok').map(([id]) => id)].sort();
+      Object.fromEntries([
+        ...anonymous.map((id) => [id, 'all']),
+        ...[...signed].map(([id, signer]) => [id, decideWallModeration({ actorRole: role, own: false, signedAuthorRole: signer }) === 'ok' ? 'all' : 'clearing']),
+      ]);
+    const accessOf = async (viewer: MemberRow, tab: 'reports' | 'hidden') => {
+      const result = await tabOf(viewer, tab);
+      expect(result.ids, viewer.role).toEqual(every);
+      return Object.fromEntries(result.items.map((item) => [item.comment?.id, item.access]));
+    };
     for (const viewer of viewers) {
-      expect((await tabOf(viewer, 'reports')).ids, viewer.role).toEqual(expectedFor(viewer.role));
-      expect(await openWallReportsOf(viewer), viewer.role).toBe(expectedFor(viewer.role).length);
+      expect(await accessOf(viewer, 'reports'), viewer.role).toEqual(expectedFor(viewer.role));
+      expect(await openWallReportsOf(viewer), viewer.role).toBe(every.length);
     }
-    for (const id of [...signed.keys(), ...anonymous]) expect((await send(admin, 'POST', `/moderation/comments/${id}/hide`)).status).toBe(200);
-    for (const viewer of viewers) expect((await tabOf(viewer, 'hidden')).ids, viewer.role).toEqual(expectedFor(viewer.role));
+    for (const id of every) expect((await send(admin, 'POST', `/moderation/comments/${id}/hide`)).status).toBe(200);
+    for (const viewer of viewers) expect(await accessOf(viewer, 'hidden'), viewer.role).toEqual(expectedFor(viewer.role));
   });
 
   it('follows the viewed role while a system admin tests another one', async () => {
@@ -922,13 +962,14 @@ describe.skipIf(!sqlite)('moderation', () => {
     const post = await publish(author);
     const signedComment = (await commentOn(head, post.id, '部长实名', false)).json.comment.id;
     await reportAs('comment', signedComment);
-    expect((await tabOf(testing, 'reports')).ids).toEqual([]);
-    expect(await openWallReportsOf(testing)).toBe(0);
+    expect((await tabOf(testing, 'reports')).items.map((item) => [item.comment?.id, item.access])).toEqual([[signedComment, 'clearing']]);
+    expect(codeOf(await send(testing, 'POST', `/moderation/comments/${signedComment}/hide`))).toBe('wall_moderation_outranked');
+    expect(await openWallReportsOf(testing)).toBe(1);
     d1.rows('UPDATE members SET acting_role = NULL WHERE id = ?', testing.id);
     const real = await findMemberById(d1.db, testing.id);
     if (!real) throw new Error('member missing');
     session.members.set(real.id, real);
-    expect((await tabOf(real, 'reports')).ids).toEqual([signedComment]);
+    expect((await tabOf(real, 'reports')).items.map((item) => [item.comment?.id, item.access])).toEqual([[signedComment, 'all']]);
     expect(await openWallReportsOf(real)).toBe(1);
   });
 });
@@ -943,7 +984,7 @@ describe.skipIf(!sqlite)('mutes', () => {
     expect((await send(moderator, 'POST', '/moderation/mutes', { targetType: 'post', targetId: second.id, days: null, reason: '再次骚扰' })).json).toEqual({ ok: true });
     expect((await send(moderator, 'POST', '/moderation/mutes', { targetType: 'post', targetId: post.id, days: 7, reason: '还是骚扰' })).json).toEqual({ ok: true });
     expect(count('SELECT count(*) AS n FROM wall_mutes')).toBe(3);
-    expect(codeOf(await send(author, 'POST', '/posts', { clientId: cid(), body: '还想发', theme: 'plum' }))).toBe('wall_muted');
+    expect(codeOf(await send(author, 'POST', '/posts', { ...CRUSH, clientId: cid(), body: '还想发', theme: 'plum' }))).toBe('wall_muted');
     const list = await send<WallMutesResponse>(moderator, 'GET', '/moderation/mutes');
     expect(list.json.mutes.map((mute) => [mute.reason, mute.excerpt, mute.until === 'forever', mute.createdBy?.id]).sort()).toEqual([
       ['再次骚扰', '第二条', true, moderator.id],
@@ -993,23 +1034,30 @@ describe.skipIf(!sqlite)('mutes', () => {
       return result.json.mutes;
     };
     const canLiftOf = async (viewer: MemberRow) => Object.fromEntries((await listOf(viewer)).map((mute) => [mute.excerpt, mute.canLift]));
-    // The president's anonymous comment is liftable like anyone's, so canLift never hints at who wrote it. Mutes on the
-    // viewer (宣传部长's own comment, both of the president's) are not listed at all.
-    // 主席的匿名评论与任何人的一样可以解除，因此 canLift 从不暗示作者是谁。施加在查看者身上的禁言（宣传部长自己的评论、主席的两条）根本不列出。
-    expect(await canLiftOf(publicity)).toEqual({ 被禁言的表白: true, 主席实名: false, 主席匿名: true, 部长实名: false, 同学实名: true });
+    // The president's anonymous comment is liftable like anyone's, so canLift never hints at who wrote it. Every viewer
+    // gets every mute; those on the viewer (宣传部长's own comment, both of the president's) are never liftable by them.
+    // 主席的匿名评论与任何人的一样可以解除，因此 canLift 从不暗示作者是谁。每位查看者都能看到全部禁言；施加在查看者身上的禁言
+    // （宣传部长自己的评论、主席的两条）他们自己永远不能解除。
+    expect(await canLiftOf(publicity)).toEqual({ 被禁言的表白: true, 主席实名: false, 主席匿名: true, 部长实名: false, 同学实名: true, 宣传部长匿名: false });
     expect(await canLiftOf(secretary)).toEqual({ 被禁言的表白: true, 主席实名: false, 主席匿名: true, 部长实名: true, 同学实名: true, 宣传部长匿名: true });
-    expect(await canLiftOf(signerPresident)).toEqual({ 被禁言的表白: true, 部长实名: true, 同学实名: true, 宣传部长匿名: true });
+    expect(await canLiftOf(signerPresident)).toEqual({ 被禁言的表白: true, 主席实名: false, 主席匿名: false, 部长实名: true, 同学实名: true, 宣传部长匿名: true });
     expect(await canLiftOf(admin)).toEqual({ 被禁言的表白: true, 主席实名: true, 主席匿名: true, 部长实名: true, 同学实名: true, 宣传部长匿名: true });
     expect(JSON.stringify(await listOf(publicity))).not.toContain(signerPresident.id);
+    expect((await listOf(publicity)).map((mute) => mute.id)).toEqual((await listOf(secretary)).map((mute) => mute.id));
 
     // The route answers what canLift said. Refusals run first, so no lift changes what a later viewer is offered.
     // 接口的回答与 canLift 一致。先执行被拒绝的请求，因此任何一次解除都不会改变之后查看者得到的结果。
+    const onViewer = new Map<MemberRow, string[]>([
+      [publicity, ['宣传部长匿名']],
+      [signerPresident, ['主席实名', '主席匿名']],
+    ]);
     const lists: [MemberRow, WallMutesResponse['mutes']][] = [];
     for (const viewer of [publicity, secretary, signerPresident, admin]) lists.push([viewer, await listOf(viewer)]);
     for (const [viewer, mutes] of lists) {
       for (const mute of mutes.filter((each) => !each.canLift)) {
         const refused = await send(viewer, 'POST', `/moderation/mutes/${mute.id}/lift`);
-        expect([refused.status, codeOf(refused)], `${viewer.role} ${mute.excerpt}`).toEqual([403, 'wall_moderation_outranked']);
+        const code = onViewer.get(viewer)?.includes(mute.excerpt) ? 'wall_moderation_own' : 'wall_moderation_outranked';
+        expect([refused.status, codeOf(refused)], `${viewer.role} ${mute.excerpt}`).toEqual([403, code]);
       }
     }
     const onPublicity = (await listOf(admin)).find((mute) => mute.excerpt === '宣传部长匿名');
@@ -1074,7 +1122,7 @@ describe.skipIf(!sqlite)('reveal', () => {
     d1.statements.length = 0;
     for (let i = 0; i < 2; i += 1) {
       const refused = await send(president, 'POST', '/moderation/reveal', { targetType: 'comment', targetId: signedComment, reason: '严重骚扰他人' });
-      expect([refused.status, refused.json]).toEqual([400, { error: { code: 'wall_reveal_signed', message: '实名评论无需查看作者' } }]);
+      expect([refused.status, refused.json]).toEqual([400, { error: { code: 'wall_reveal_signed', message: '实名内容无需查看作者' } }]);
     }
     expect(d1.statements.filter((statement) => /wall_actions/.test(statement.sql))).toEqual([]);
     expect(count("SELECT count(*) AS n FROM wall_actions WHERE action = 'reveal_author'")).toBe(WALL_DAILY_REVEALS - 1);
@@ -1261,7 +1309,7 @@ describe.skipIf(!sqlite)('anonymity', () => {
     for (const response of responses) {
       // Members who may not open the held post get the plain 404; nothing else fails.
       // 无权打开待审核帖子的成员得到普通的 404；其他请求都不会失败。
-      if (response.status === 404) expect(response.json).toEqual({ error: { code: 'wall_post_not_found', message: '这条表白不存在或已被隐藏' } });
+      if (response.status === 404) expect(response.json).toEqual({ error: { code: 'wall_post_not_found', message: '这条帖子不存在或已被隐藏' } });
       else expect(response.status, response.text).toBeLessThan(300);
       expect(response.text).not.toContain(SECRET.id);
       for (const marker of markers) expect(response.text).not.toContain(marker);
@@ -1270,21 +1318,52 @@ describe.skipIf(!sqlite)('anonymity', () => {
     // The shapes only officers receive carry exactly their contract fields, so nothing derived from the author can be
     // added to them without failing here.
     // 只有管理人员收到的数据结构只带有契约规定的字段，因此任何由作者派生的字段被加入时都会在这里失败。
-    const POST_KEYS = ['id', 'body', 'to', 'theme', 'createdAt', 'pinned', 'likeCount', 'likedByMe', 'commentCount', 'isMine', 'canDelete', 'canReport', 'canInteract', 'canModerate', 'status'];
+    const POST_KEYS = [
+      'id',
+      'category',
+      'kind',
+      'anonymous',
+      'author',
+      'title',
+      'body',
+      'to',
+      'details',
+      'media',
+      'theme',
+      'createdAt',
+      'bumpedAt',
+      'state',
+      'resolvedAt',
+      'expiresAt',
+      'pinned',
+      'likeCount',
+      'likedByMe',
+      'commentCount',
+      'isMine',
+      'canDelete',
+      'canReport',
+      'canInteract',
+      'canLike',
+      'canModerate',
+      'canResolve',
+      'canBump',
+      'status',
+    ];
     const COMMENT_KEYS = ['id', 'postId', 'voice', 'replyTo', 'replyToCommentId', 'body', 'createdAt', 'isMine', 'canDelete', 'canReport', 'canModerate'];
     const sorted = (keys: string[]) => [...keys].sort();
     const queues = responses.filter((response) => (response.json as Partial<WallQueueResponse>).items !== undefined).map((response) => response.json as WallQueueResponse);
     const items = queues.flatMap((queue) => queue.items);
     expect(new Set(items.map((item) => item.targetType))).toEqual(new Set(['post', 'comment']));
     for (const item of items) {
-      expect(sorted(Object.keys(item))).toEqual(sorted(['targetType', 'post', 'comment', 'status', 'holdReason', 'autoHidden', 'hiddenReason', 'reports', 'muted']));
-      expect(sorted(Object.keys(item.post))).toEqual(sorted(item.post.status === 'pending' ? [...POST_KEYS, 'holdReason'] : POST_KEYS));
+      expect(sorted(Object.keys(item))).toEqual(sorted(['targetType', 'post', 'comment', 'status', 'holds', 'autoHidden', 'hiddenReason', 'reports', 'muted', 'access']));
+      expect(sorted(Object.keys(item.post))).toEqual(sorted(item.post.status === 'pending' ? [...POST_KEYS, 'holds'] : POST_KEYS));
+      expect(item.post.author).toBeNull();
       if (item.comment) {
         expect(sorted(Object.keys(item.comment))).toEqual(sorted(item.comment.hidden ? [...COMMENT_KEYS, 'hidden'] : COMMENT_KEYS));
         expect(item.comment.voice).toEqual({ kind: 'anonymous', alias: expect.any(Number) });
         if (item.comment.hidden) expect(sorted(Object.keys(item.comment.hidden))).toEqual(['at', 'reason']);
       }
-      if (item.reports) expect(sorted(Object.keys(item.reports))).toEqual(['count', 'latestAt', 'notes', 'reasons']);
+      if (item.reports) expect(sorted(Object.keys(item.reports))).toEqual(['count', 'latestAt', 'notes', 'reasons', 'urgent']);
     }
     const mutes = responses.map((response) => (response.json as Partial<WallMutesResponse>).mutes).find((list) => list !== undefined) ?? [];
     expect(mutes).toHaveLength(2);
@@ -1298,7 +1377,7 @@ describe.skipIf(!sqlite)('anonymity', () => {
     const actions = responses.flatMap((response) => (response.json as Partial<WallActionsResponse>).actions ?? []);
     expect(actions.length).toBeGreaterThan(0);
     for (const action of actions) {
-      expect(sorted(Object.keys(action))).toEqual(sorted(['id', 'action', 'actor', 'targetType', 'targetId', 'postId', 'excerpt', 'reason', 'createdAt']));
+      expect(sorted(Object.keys(action))).toEqual(sorted(['id', 'action', 'actor', 'targetType', 'targetId', 'postId', 'excerpt', 'reason', 'move', 'createdAt']));
       expect([null, moderator.id, lower.id]).toContain(action.actor?.id ?? null);
     }
 

@@ -7,6 +7,8 @@ import { toast } from '../../../shared/ui/toast';
 import { adminCache, useAdminQuery, type AdminQuery } from '../state/adminCache';
 import { refreshAdminSummary, useAdminSummary } from '../state/summaryStore';
 import { wallAdminApi } from './api';
+import { wallCategoryTag } from './wallCard';
+import type { WallMoveTarget } from './wallMove';
 import {
   appendLogPage,
   appendQueuePage,
@@ -61,14 +63,14 @@ function changeEverywhere(change: (page: WallQueuePage, tab: WallQueueTab) => Wa
 
 /**
  * Puts `after` in place of `before` in every cached list (or takes it out of the ones it left), and brings every
- * other item that shows the same post up to date, so a pin, an unpin or a hidden post shows on each of them.
- * 在每个已缓存的列表中用 `after` 替换 `before`（或将其移出不再属于的列表），并让显示同一帖子的其他条目随之更新，因此置顶、取消置顶或隐藏帖子
- * 会显示在每一条上。
+ * other item that shows the same post up to date, so a pin, an unpin, a hidden or a moved post shows on each of them.
+ * 在每个已缓存的列表中用 `after` 替换 `before`（或将其移出不再属于的列表），并让显示同一帖子的其他条目随之更新，因此置顶、取消置顶、隐藏或
+ * 移动帖子会显示在每一条上。
  */
 function applyEverywhere(before: WallQueueItem, after: WallQueueItem): void {
   const key = itemKey(before);
   changeEverywhere((page, listTab) => replaceItem(page, listTab, key, after));
-  if (after.post.pinned !== before.post.pinned || after.post.status !== before.post.status) {
+  if (after.post !== before.post) {
     changeEverywhere((page) => syncPost(page, after.post));
   }
 }
@@ -123,14 +125,20 @@ export function useWallActions(tab: WallQueueTab) {
     refreshAdminSummary();
   }
 
-  async function run(item: WallQueueItem, decision: WallDecision, send: () => Promise<unknown>, reason: string | null = null): Promise<WallQueueItem | null> {
+  async function run(
+    item: WallQueueItem,
+    decision: WallDecision,
+    send: () => Promise<unknown>,
+    reason: string | null = null,
+    move: WallMoveTarget | null = null,
+  ): Promise<WallQueueItem | null> {
     const key = itemKey(item);
     if (inFlight.current.has(key)) return null;
     inFlight.current.add(key);
     setBusy((current) => ({ ...current, [key]: decision }));
     try {
       await send();
-      const after = decideItem(item, decision, reason);
+      const after = decideItem(item, decision, reason, move);
       settle(item, after);
       return after;
     } catch (err) {
@@ -172,7 +180,7 @@ export function useWallActions(tab: WallQueueTab) {
 
   async function approve(item: WallQueueItem): Promise<boolean> {
     const done = await run(item, 'approve', () => wallAdminApi.approve(item.post.id));
-    if (done) toast(tr('已通过，表白已上墙', 'Approved. It is on the wall now.'));
+    if (done) toast(tr('已通过，帖子已上墙', 'Approved. It is on the wall now.'));
     return done !== null;
   }
 
@@ -221,7 +229,25 @@ export function useWallActions(tab: WallQueueTab) {
     return done !== null;
   }
 
-  return { busy, approve, reject, hide, restore, dismiss, setPinned, mute };
+  /**
+   * Files the post under another category and kind. The reason, if any, goes into 操作记录 with the move. Fields the
+   * new category does not take are dropped on the server, and here at once (movedPost). The server may also work out
+   * the post's holds again for the new category, which nothing here can know, so every queue list, the one on screen
+   * included, loads again in the background instead of keeping holds that may be out of date.
+   * 把帖子归到另一个分类和小类。填写的理由会随这次移动写入「操作记录」。新分类不接受的字段在服务器上被丢弃，这里也立即丢弃（movedPost）。
+   * 服务器还可能按新分类重新判断帖子的审核原因，这里无从得知，因此所有队列列表（包括屏幕上的这一个）都在后台重新加载，而不是保留可能过时的审核原因。
+   */
+  async function move(item: WallQueueItem, target: WallMoveTarget, reason: string | null): Promise<boolean> {
+    const done = await run(item, 'move', () => wallAdminApi.move(item.post.id, { category: target.category, kind: target.kind, reason }), reason, target);
+    if (done) {
+      adminCache.invalidate((key) => WALL_QUEUE_TABS.some((tab) => key === wallQueueKey(tab)));
+      const [zh, en] = wallCategoryTag(target.category, target.kind);
+      toast(tr(`已移到「${zh}」`, `Moved to ${en}`));
+    }
+    return done !== null;
+  }
+
+  return { busy, approve, reject, hide, restore, dismiss, setPinned, mute, move };
 }
 
 export function useWallMutes(): AdminQuery<WallMute[]> {

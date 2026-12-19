@@ -103,7 +103,7 @@ describe('overview words', () => {
     expect(items[2]).toMatchObject({ zh: '2 条动态投诉待处理', en: '2 reports open' });
   });
 
-  it('puts the wall after them: confessions to review, then wall reports', () => {
+  it('puts the wall after them: wall posts to review, then wall reports', () => {
     expect(pendingItems({ pendingWallPosts: 0, openWallReports: 0 })).toEqual([]);
     const items = pendingItems({ openWallReports: 1, pendingWallPosts: 4, openReports: 2, pendingApplications: 1 });
     expect(items.map((item) => [item.key, item.count, item.path])).toEqual([
@@ -112,8 +112,8 @@ describe('overview words', () => {
       ['pendingWallPosts', 4, '/admin/wall'],
       ['openWallReports', 1, '/admin/wall?tab=reports'],
     ]);
-    expect(items[2]).toMatchObject({ zh: '4 条表白待审核', en: '4 confessions waiting for review' });
-    expect(items[3]).toMatchObject({ zh: '1 条表白墙投诉待处理', en: '1 confession wall report open' });
+    expect(items[2]).toMatchObject({ zh: '4 条表白墙帖子待审核', en: '4 wall posts waiting for review' });
+    expect(items[3]).toMatchObject({ zh: '1 条表白墙投诉待处理', en: '1 wall report open' });
   });
 
   it('puts a value beside a section only when there is one to show', () => {

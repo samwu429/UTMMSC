@@ -94,13 +94,17 @@ export function WallSheet({ title, onClose, children, footer, closeLabel }: Wall
         pressStartedOnBackdrop.current = false;
       }}
     >
+      {/* The panel takes focus only so Tab starts inside it; it is not a control, so it draws no focus ring (the app's */}
+      {/* :focus-visible rule would otherwise put one along its top edge). The buttons inside keep theirs. */}
+      {/* 面板获得焦点只是为了让 Tab 从面板内开始；它不是控件，因此不画焦点框，否则全局 :focus-visible 规则会沿它的顶边画一条。 */}
+      {/* 面板里的按钮仍保留各自的焦点框。 */}
       <div
         ref={panelRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="wx-slide-up mx-auto flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl bg-[#F7F4EE] outline-none"
+        className="wx-slide-up mx-auto flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl bg-[#F7F4EE] outline-none focus-visible:outline-none"
       >
         <div className="relative flex min-h-12 shrink-0 items-center border-b-[0.5px] border-black/10 px-1">
           <button type="button" onClick={onClose} className="min-h-11 rounded-lg px-3 text-[16px] text-stone-700 active:bg-black/5">

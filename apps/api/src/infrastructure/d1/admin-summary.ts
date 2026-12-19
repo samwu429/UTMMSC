@@ -1,7 +1,7 @@
 import type { AdminCountKey, AdminCounts, Role } from '@utmmsc/shared';
 import { isMissingSchemaError } from './channels';
 import { nowIso } from './time';
-import { WALL_PENDING_WHERE, wallReportedTargetsSql } from './wall-sql';
+import { WALL_PENDING_WHERE, WALL_REPORTED_TARGETS } from './wall-sql';
 
 /**
  * The counts behind GET /admin/summary: work waiting for someone (applications, year requests, open reports) and
@@ -14,9 +14,9 @@ export interface AdminCountContext {
   /** 发起请求的成员。与投诉队列一样，不计入针对其本人内容的投诉。 */
   viewerId: string;
   /**
-   * The role the member views as. openWallReports leaves out signed comments whose signer the tier rule puts out of
-   * this role's reach, as the wall queue does.
-   * 成员当前查看所用的身份。与表白墙审核队列一样，openWallReports 不计入按档位规则该身份无权处理其署名者的实名评论。
+   * The role the member views as. No count reads it at present: pendingWallPosts and openWallReports are the same for
+   * every moderator, as the wall queue is.
+   * 成员当前查看所用的身份。目前没有任何计数读取它：与表白墙审核队列一样，pendingWallPosts 和 openWallReports 对每位管理员都相同。
    */
   viewerRole: Role;
   /** Events from this instant on count as upcoming; invites expiring after it are open. */
@@ -73,11 +73,12 @@ const COUNT_QUERIES: readonly CountQuery[] = [
   single('channels', 'SELECT COUNT(*) AS n FROM channels'),
   single('upcomingEvents', 'SELECT COUNT(*) AS n FROM events WHERE starts_at >= ?', (context) => [context.now]),
   single('openInvites', 'SELECT COUNT(*) AS n FROM advisor_invites WHERE consumed_at IS NULL AND expires_at > ?', (context) => [context.now]),
-  // The same WHERE as the wall queue's pending and reports tabs, so a moderator's own content, and signed comments
-  // whose signer outranks them, are left out of both.
-  // 与表白墙审核队列的待审核和投诉标签使用同一 WHERE，因此管理员自己的内容，以及署名者职位不低于管理员的实名评论，在两处都不计入。
-  single('pendingWallPosts', `SELECT COUNT(*) AS n FROM wall_posts p WHERE ${WALL_PENDING_WHERE}`, (context) => [context.viewerId]),
-  single('openWallReports', `SELECT COUNT(*) AS n FROM (${wallReportedTargetsSql('?2')})`, (context) => [context.viewerId, context.viewerRole]),
+  // The same WHERE as the wall queue's pending and reports tabs, the same for every moderator: their own content and
+  // signed content whose author outranks them count too, and only signed posts whose author is no longer active do not.
+  // 与表白墙审核队列的待审核和投诉标签使用同一 WHERE，对每位管理员都相同：自己的内容和作者职位不低于自己的实名内容也计入，
+  // 只有作者账号已停用的实名帖不计入。
+  single('pendingWallPosts', `SELECT COUNT(*) AS n FROM wall_posts p WHERE ${WALL_PENDING_WHERE}`),
+  single('openWallReports', `SELECT COUNT(*) AS n FROM (${WALL_REPORTED_TARGETS})`),
 ];
 
 async function rowsAlone(query: CountQuery, db: D1Database, context: AdminCountContext): Promise<CountRow[]> {

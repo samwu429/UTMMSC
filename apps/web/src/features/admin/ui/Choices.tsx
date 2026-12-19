@@ -32,19 +32,27 @@ function useRoving<T extends string>(options: readonly ChoiceOption<T>[], value:
 
 /**
  * Single-choice chips with counts, in a row that scrolls sideways (?f= filters). The pill is 36px; the touch target
- * around it is 44px.
- * 带计数的单选标签，排成一行、可横向滚动（?f= 筛选）。胶囊高 36px，外围的触控区域为 44px。
+ * around it is 44px. `inset` is the row's side padding, so a row drawn edge to edge (a sheet's -mx-4 lg:-mx-6) can
+ * start its first chip on the content edge; `wrap` lets the chips run onto a second line instead of scrolling, for a
+ * narrow pane where a mouse cannot easily scroll sideways.
+ * 带计数的单选标签，排成一行、可横向滚动（?f= 筛选）。胶囊高 36px，外围的触控区域为 44px。`inset` 是这一行左右的内边距，
+ * 通栏绘制的行（弹出层中的 -mx-4 lg:-mx-6）因此能让第一个标签对齐内容边缘；`wrap` 让标签换到第二行而不是横向滚动，
+ * 用于鼠标不方便横向滚动的窄栏。
  */
 export function FilterChips<T extends string>({
   options,
   value,
   onChange,
   label,
+  inset = 'px-3',
+  wrap = false,
 }: {
   options: readonly ChoiceOption<T>[];
   value: T;
   onChange: (next: T) => void;
   label: string;
+  inset?: string;
+  wrap?: boolean;
 }) {
   const { refs, onKeyDown } = useRoving(options, value, onChange);
   const rowRef = useRef<HTMLDivElement | null>(null);
@@ -63,7 +71,12 @@ export function FilterChips<T extends string>({
   }, [refs, selectedIndex]);
 
   return (
-    <div ref={rowRef} role="radiogroup" aria-label={label} className="flex gap-1.5 overflow-x-auto px-3 py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+    <div
+      ref={rowRef}
+      role="radiogroup"
+      aria-label={label}
+      className={`flex gap-1.5 py-1 ${inset} ${wrap ? 'flex-wrap gap-y-0' : 'overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'}`}
+    >
       {options.map((option, index) => {
         const selected = option.value === value;
         return (

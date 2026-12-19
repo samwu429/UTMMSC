@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from './env';
 import { runMomentsMaintenance } from './infrastructure/d1/moment-maintenance';
+import { runWallMaintenance } from './infrastructure/d1/wall-media';
 import { runStickerMaintenance } from './infrastructure/d1/sticker-maintenance';
 import { runScheduledNotifications } from './infrastructure/push/event-notices';
 import { runTimetableReminders } from './infrastructure/push/timetable-reminders';
@@ -13,6 +14,7 @@ vi.mock('./infrastructure/push/timetable-reminders', () => ({ runTimetableRemind
 vi.mock('./infrastructure/push/event-notices', () => ({ runScheduledNotifications: vi.fn(async () => undefined) }));
 vi.mock('./infrastructure/d1/moment-maintenance', () => ({ runMomentsMaintenance: vi.fn(async () => undefined) }));
 vi.mock('./infrastructure/d1/sticker-maintenance', () => ({ runStickerMaintenance: vi.fn(async () => undefined) }));
+vi.mock('./infrastructure/d1/wall-media', () => ({ runWallMaintenance: vi.fn(async () => undefined) }));
 // The Worker entry also exports the Durable Objects and builds the HTTP app; neither loads outside workerd.
 // Worker 入口还导出 Durable Object 并创建 HTTP 应用；两者都无法在 workerd 之外加载。
 vi.mock('./realtime/rooms/chat-room', () => ({ ChatRoom: class {} }));
@@ -95,6 +97,7 @@ describe('runScheduledJob', () => {
     expect(runScheduledNotifications).toHaveBeenCalledWith(env, now);
     await runScheduledJob('moments', env, now);
     expect(runMomentsMaintenance).toHaveBeenCalledWith(env, now);
+    expect(runWallMaintenance).toHaveBeenCalledWith(env, now);
     expect(runStickerMaintenance).not.toHaveBeenCalled();
     await runScheduledJob('stickers', env, now);
     expect(runStickerMaintenance).toHaveBeenCalledWith(env, now);

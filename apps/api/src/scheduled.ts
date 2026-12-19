@@ -1,6 +1,7 @@
 import type { Env } from './env';
 import { runMomentsMaintenance } from './infrastructure/d1/moment-maintenance';
 import { runStickerMaintenance } from './infrastructure/d1/sticker-maintenance';
+import { runWallMaintenance } from './infrastructure/d1/wall-media';
 import { runScheduledNotifications } from './infrastructure/push/event-notices';
 import { runTimetableReminders } from './infrastructure/push/timetable-reminders';
 
@@ -15,8 +16,8 @@ import { runTimetableReminders } from './infrastructure/push/timetable-reminders
 /** Every minute: timetable class and assignment reminders. */
 /** 每分钟：课表的上课提醒和作业提醒。 */
 export const TIMETABLE_CRON = '* * * * *';
-/** Every five minutes: event notices, push-device housekeeping and moments uploads no post used. */
-/** 每五分钟：活动通知、推送设备整理，以及清理没有动态使用的好友动态上传文件。 */
+/** Every five minutes: event notices, push-device housekeeping, and moments and wall uploads no post used. */
+/** 每五分钟：活动通知、推送设备整理，以及清理没有帖子使用的好友动态和表白墙上传文件。 */
 export const EVENTS_CRON = '*/5 * * * *';
 /** Every hour at minute 17, which no other job uses: the sticker sweep. */
 /** 每小时第 17 分钟（其他工作都不用这个时间）：表情清理。 */
@@ -49,7 +50,9 @@ export async function runScheduledJob(job: ScheduledJob, env: Env, now: Date): P
       await runScheduledNotifications(env, now);
       return;
     case 'moments':
-      await runMomentsMaintenance(env, now);
+      // The wall's upload sweep works the same way on its own table, so it shares this job.
+      // 表白墙的上传清理在自己的表上以同样的方式工作，因此与这项工作一同运行。
+      await Promise.all([runMomentsMaintenance(env, now), runWallMaintenance(env, now)]);
       return;
     case 'stickers':
       await runStickerMaintenance(env, now);

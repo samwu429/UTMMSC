@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ApiClientError } from '../../../shared/api/errors';
 import { WALL_ERROR_TEXT } from '../../../shared/api/errors/wall';
 import { useLocaleStore } from '../../../shared/i18n/locale';
-import { revealErrorText } from './WallSheets';
+import { quickReasons, revealErrorText } from './WallSheets';
 
 /**
  * What the 查看作者 sheet shows when the server refuses: errorMessage() in the viewer's language, the English taken
@@ -35,5 +35,21 @@ describe('the reveal sheet when the server refuses', () => {
     expect(revealErrorText(new ApiClientError(429, 'wall_reveal_limit', WALL_ERROR_TEXT.wall_reveal_limit.zh))).toBe(WALL_ERROR_TEXT.wall_reveal_limit.en);
     expect(revealErrorText(new ApiClientError(400, 'wall_reveal_reason', WALL_ERROR_TEXT.wall_reveal_reason.zh))).toBe(WALL_ERROR_TEXT.wall_reveal_reason.en);
     expect(revealErrorText(new TypeError('Failed to fetch'))).toBe('The network request failed. Check your connection and try again.');
+  });
+});
+
+describe('quick reasons for a hide or a reject', () => {
+  const summary = (reasons: Record<string, number>) => ({ count: 1, urgent: false, reasons, notes: [], latestAt: '2026-12-02T10:00:00.000Z' });
+
+  it('puts the item\'s own report reasons first, then a few common ones', () => {
+    expect(quickReasons({ reports: summary({ scam: 2, rumour: 1 }) })).toEqual(['scam', 'rumour', 'harassment', 'privacy', 'spam']);
+    expect(quickReasons({ reports: null })).toEqual(['harassment', 'privacy', 'scam', 'spam']);
+  });
+
+  it('never offers 这是关于我, which would tell the author who complained, or the empty 其他', () => {
+    const reasons = quickReasons({ reports: summary({ about_me: 3, other: 2, threat: 1 }) });
+    expect(reasons).not.toContain('about_me');
+    expect(reasons).not.toContain('other');
+    expect(reasons[0]).toBe('threat');
   });
 });

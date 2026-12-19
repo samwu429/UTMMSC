@@ -126,11 +126,11 @@ describe('admin overview', () => {
     expect(page).not.toContain('动态投诉');
   });
 
-  it('lists the wall’s waiting confessions and reports for its moderators', () => {
+  it('lists the wall’s waiting posts and reports for its moderators', () => {
     signIn(member('president'), { pendingApplications: 0, openReports: 0, pendingWallPosts: 2, openWallReports: 1 });
     const html = render(AdminHomePage);
     const page = text(html);
-    expect(page).toContain('2 条表白待审核');
+    expect(page).toContain('2 条表白墙帖子待审核');
     expect(page).toContain('1 条表白墙投诉待处理');
     expect(page).toContain('表白墙');
     expect(html).toContain('href="/admin/wall?tab=reports"');

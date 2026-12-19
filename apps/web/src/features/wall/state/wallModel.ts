@@ -1,13 +1,25 @@
-import type { CreateWallCommentResponse, WallComment, WallLikeResponse, WallModeration, WallPerson, WallPost, WallViewer } from '@utmmsc/shared';
+import {
+  WALL_CATEGORY_SPECS,
+  type CreateWallCommentResponse,
+  type WallComment,
+  type WallLikeResponse,
+  type WallModeration,
+  type WallPerson,
+  type WallPost,
+  type WallViewer,
+} from '@utmmsc/shared';
 import {
   emptyWallDetail,
   emptyWallList,
+  isWallListing,
+  wallFeedQueryOf,
   type DeletedWallPost,
   type LikeIntent,
   type LocalVoice,
   type LocalWallComment,
   type WallCommentView,
   type WallDetail,
+  type WallFeedQuery,
   type WallList,
   type WallListKey,
   type WallState,
@@ -89,8 +101,72 @@ function withDetail<S extends WallState>(state: S, postId: string, update: (deta
   return { ...state, details: { ...state.details, [postId]: next } };
 }
 
+/**
+ * The viewer of an answer, and with it the wall media token, which every answer that carries a viewer renews. The
+ * objects stay when nothing changed.
+ * 回复中的查看者，以及随之而来的表白墙媒体令牌；每个带有查看者的回复都会更新它。内容不变时保留原来的对象。
+ */
+export function withViewer<S extends WallState>(state: S, viewer: WallViewer | undefined): S {
+  if (!viewer) return state;
+  let next = state;
+  if (!sameData(next.viewer, viewer)) next = { ...next, viewer };
+  if (viewer.mediaToken && next.mediaToken !== viewer.mediaToken) next = { ...next, mediaToken: viewer.mediaToken };
+  return next;
+}
+
+/**
+ * A wall media token from an answer without a viewer (我的帖子 carries one of its own). The state stays when it is the
+ * same or absent.
+ * 来自不带查看者的回复的表白墙媒体令牌（「我的帖子」自带一个）。令牌相同或没有时保留原来的状态。
+ */
+export function withMediaToken<S extends WallState>(state: S, mediaToken: string | undefined): S {
+  if (!mediaToken || state.mediaToken === mediaToken) return state;
+  return { ...state, mediaToken };
+}
+
+/**
+ * A renewal of the wall's image links: the new media token, and the photos of posts already shown taken from the
+ * fresh copies, which carry new tokens of their own on the viewer's posts that are not on the wall. Nothing else of
+ * a post moves, so a renewal never undoes a like or a comment count shown here.
+ * 表白墙图片链接的更新：新的媒体令牌；已显示帖子的照片取自新的副本（查看者自己尚未上墙的帖子上，照片带有各自的新令牌）。帖子的其他内容
+ * 都不变，更新因此不会撤回这里显示的心动或评论数。
+ */
+export function withRenewedMedia<S extends WallState>(state: S, posts: readonly WallPost[], mediaToken: string | undefined): S {
+  let next = withMediaToken(state, mediaToken);
+  for (const post of posts) {
+    const stored = next.posts[post.id];
+    if (!stored || sameData(stored.media, post.media)) continue;
+    next = { ...next, posts: { ...next.posts, [post.id]: { ...stored, media: post.media } } };
+  }
+  return next;
+}
+
 /* Lists */
 /* 列表 */
+
+/**
+ * Whether the server would put the post in a feed with this query: the category, only open posts for 只看进行中, and
+ * for 热门 no listing and nothing resolved or expired. Lists of this device follow the same rule when a post changes.
+ * 服务器是否会把这条帖子放进该查询的信息流：分类相符；「只看进行中」只要进行中的帖子；「热门」不含信息类帖子，也不含已解决或已过期的帖子。
+ * 帖子改变时，本设备的列表遵循同样的规则。
+ */
+export function feedHolds(query: WallFeedQuery, post: Pick<WallPost, 'category' | 'state'>): boolean {
+  if (query.category && post.category !== query.category) return false;
+  if (query.open && post.state !== 'open') return false;
+  if (query.sort === 'hot' && (isWallListing(post.category) || post.state !== 'open')) return false;
+  return true;
+}
+
+/** The loaded feed lists, with their queries. */
+/** 已加载的信息流列表及其查询。 */
+function feedKeys(state: WallState): { key: WallListKey; query: WallFeedQuery }[] {
+  const out: { key: WallListKey; query: WallFeedQuery }[] = [];
+  for (const key of Object.keys(state.lists) as WallListKey[]) {
+    const query = wallFeedQueryOf(key);
+    if (query) out.push({ key, query });
+  }
+  return out;
+}
 
 /** One page of a list as the server sent it. */
 /** 服务器发来的列表的一页。 */
@@ -101,6 +177,9 @@ export interface WallPage {
   pinned?: readonly WallPost[];
   nextCursor: string | null;
   viewer?: WallViewer;
+  /** 我的帖子's own media token, as it has no viewer. */
+  /** 「我的帖子」自带的媒体令牌，因为它没有查看者。 */
+  mediaToken?: string;
 }
 
 function unique(ids: readonly string[]): string[] {
@@ -125,8 +204,7 @@ export function applyFirstPage<S extends WallState>(state: S, key: WallListKey, 
   const gone = (id: string) => !!state.deletedPosts[id];
   const all = [...(page.pinned ?? []), ...page.posts].filter((post) => !gone(post.id));
   const incoming = all.map((post) => (keepActivity.has(post.id) ? keepConfirmedActivity(post, state.posts[post.id]) : post));
-  let next: S = { ...state, posts: upsertPosts(state.posts, incoming) };
-  if (page.viewer && !sameData(state.viewer, page.viewer)) next = { ...next, viewer: page.viewer };
+  const next: S = withMediaToken(withViewer({ ...state, posts: upsertPosts(state.posts, incoming) }, page.viewer), page.mediaToken);
   const pinned = unique((page.pinned ?? []).map((post) => post.id).filter((id) => !gone(id)));
   const ids = unique(page.posts.map((post) => post.id).filter((id) => !gone(id) && !pinned.includes(id)));
   return withList(next, key, (list) => ({ ...list, ids, pinned, nextCursor: page.nextCursor, status: 'ready', refreshing: false, more: 'idle', error: null, loadedAt: now }));
@@ -153,7 +231,7 @@ export function moreFailed<S extends WallState>(state: S, key: WallListKey): S {
 export function appendPage<S extends WallState>(state: S, key: WallListKey, page: WallPage, keepActivity: ReadonlySet<string> = new Set()): S {
   const posts = page.posts.filter((post) => !state.deletedPosts[post.id]);
   const incoming = posts.map((post) => (keepActivity.has(post.id) ? keepConfirmedActivity(post, state.posts[post.id]) : post));
-  const next: S = { ...state, posts: upsertPosts(state.posts, incoming) };
+  const next: S = withMediaToken(withViewer({ ...state, posts: upsertPosts(state.posts, incoming) }, page.viewer), page.mediaToken);
   return withList(next, key, (list) => ({
     ...list,
     ids: unique([...list.ids, ...posts.map((post) => post.id).filter((id) => !list.pinned.includes(id))]),
@@ -163,18 +241,70 @@ export function appendPage<S extends WallState>(state: S, key: WallListKey, page
 }
 
 /**
- * A post just published: on 最新 and 我的表白 when it is on the wall, on 我的表白 only while it waits for review.
- * Lists not loaded yet are left alone; they bring it with page 1.
- * 刚发布的帖子：已上墙时加入「最新」和「我的表白」，等待审核时只加入「我的表白」。尚未加载的列表不动，它们的第一页会带上它。
+ * A post just published: on 我的帖子, and when it is on the wall also on every loaded 最新 whose category and
+ * switch it fits (全部, its own chip). It waits for review on 我的帖子 only. 热门, the search and lists not loaded yet
+ * are left alone; they bring it with page 1.
+ * 刚发布的帖子：加入「我的帖子」；已上墙时还加入所有已加载、分类和开关都相符的「最新」（全部、它自己的分类）。等待审核时只加入
+ * 「我的帖子」。「热门」、搜索结果和尚未加载的列表不动，它们的第一页会带上它。
  */
 export function insertPublished<S extends WallState>(state: S, post: WallPost): S {
   let next: S = { ...state, posts: upsertPosts(state.posts, [post]) };
-  const keys: WallListKey[] = post.status === 'pending' || post.status === 'rejected' ? ['mine'] : ['latest', 'mine'];
+  const onWall = post.status !== 'pending' && post.status !== 'rejected';
+  const keys: WallListKey[] = [];
+  if (next.lists.mine) keys.push('mine');
+  if (onWall) for (const { key, query } of feedKeys(next)) if (query.sort === 'latest' && feedHolds(query, post)) keys.push(key);
   for (const key of keys) {
-    if (!next.lists[key]) continue;
     next = withList(next, key, (list) => (list.ids.includes(post.id) ? list : { ...list, ids: [post.id, ...list.ids] }));
   }
   if (next.viewer && next.viewer.postsLeft > 0) next = { ...next, viewer: { ...next.viewer, postsLeft: next.viewer.postsLeft - 1 } };
+  return next;
+}
+
+/* Resolve and 擦亮 */
+/* 标记完成与擦亮 */
+
+/** What resolving or 擦亮 changes on a post; laid again over a late answer, only these move. */
+/** 标记完成或擦亮会改变的帖子字段；重新应用到迟到的回复上时，只改这些字段。 */
+const UPDATE_FIELDS = ['state', 'resolvedAt', 'bumpedAt', 'expiresAt', 'canResolve', 'canBump', 'bumpAvailableAt', 'canLike'] as const;
+
+function mergeUpdate(stored: WallPost, post: WallPost): WallPost {
+  const merged: WallPost = { ...stored };
+  const target = merged as unknown as Record<string, unknown>;
+  const source = post as unknown as Record<string, unknown>;
+  for (const field of UPDATE_FIELDS) {
+    if (field in source) target[field] = source[field];
+    else delete target[field];
+  }
+  return sameData(merged, stored) ? stored : merged;
+}
+
+/**
+ * The author resolved, reopened or bumped a post, and `post` is the server's copy after it. The post is written in;
+ * it leaves every feed it no longer fits (只看进行中 and 热门 once resolved); 擦亮 moves it to the top of every 最新 it
+ * fits, as the server now orders it; a reopened post goes back into 只看进行中 at its place in time. 我的帖子 and the
+ * search keep it where it is. `merge` lays only the changed fields over the stored post, for an answer that left
+ * before the change and carries the post as it was.
+ * 作者把帖子标记为完成、重新开放或擦亮了，`post` 是服务器在此之后的副本。写入帖子；它离开所有不再符合的信息流（标记完成后离开「只看进行中」
+ * 和「热门」）；擦亮后移到所有符合的「最新」的顶部，与服务器现在的排序一致；重新开放的帖子按时间回到「只看进行中」中的位置。
+ * 「我的帖子」和搜索结果中位置不变。`merge` 只把改变的字段叠加到已存的帖子上，用于在改变之前发出、带着旧帖子的回复。
+ */
+export function applyPostUpdate<S extends WallState>(state: S, post: WallPost, change: 'resolve' | 'bump', options: { merge?: boolean } = {}): S {
+  const stored = state.posts[post.id];
+  if (options.merge && !stored) return state;
+  const fresh = options.merge && stored ? mergeUpdate(stored, post) : post;
+  let next: S = fresh === stored ? state : { ...state, posts: upsertPosts(state.posts, [fresh]) };
+  const current = next.posts[post.id] ?? fresh;
+  for (const { key, query } of feedKeys(next)) {
+    next = withList(next, key, (list) => {
+      const present = list.ids.includes(post.id) || list.pinned.includes(post.id);
+      if (!feedHolds(query, current)) {
+        return present ? { ...list, ids: list.ids.filter((id) => id !== post.id), pinned: list.pinned.filter((id) => id !== post.id) } : list;
+      }
+      if (query.sort !== 'latest' || list.pinned.includes(post.id)) return list;
+      if (change === 'bump') return list.ids[0] === post.id ? list : { ...list, ids: [post.id, ...list.ids.filter((id) => id !== post.id)] };
+      return present ? list : placeByTime(list, current, next.posts);
+    });
+  }
   return next;
 }
 
@@ -303,8 +433,7 @@ export function applyDetail<S extends WallState>(
 ): S {
   const removed = options.removed ?? new Set<string>();
   const post = options.keepActivity ? keepConfirmedActivity(res.post, state.posts[postId]) : res.post;
-  let next: S = { ...state, posts: upsertPosts(state.posts, [post]) };
-  if (res.viewer && !sameData(state.viewer, res.viewer)) next = { ...next, viewer: res.viewer };
+  let next: S = withViewer({ ...state, posts: upsertPosts(state.posts, [post]) }, res.viewer);
   const fetched = res.comments.filter((comment) => !removed.has(comment.id) && !state.deletedComments[comment.id]);
   const kept = (state.details[postId]?.comments ?? []).filter((comment) => options.sentMeanwhile?.has(comment.id) && !fetched.some((item) => item.id === comment.id));
   const comments = mergeComments(fetched, kept);
@@ -356,14 +485,24 @@ export function removePost<S extends WallState>(state: S, postId: string): S {
 /* 评论 */
 
 /**
- * How the viewer's next comment on `post` renders before the server has it. On their own post it is always 楼主.
- * Anonymous elsewhere, it takes the alias the viewer's earlier anonymous comments there already show (the server
- * marks them isMine), or none yet. Signed, it is the viewer. Never the viewer's name for an anonymous comment.
- * 查看者在 `post` 下的下一条评论在服务器收到之前如何显示。在自己的帖子下永远是「楼主」。在别处匿名时，使用查看者之前在那里的匿名评论
- * 已显示的称呼（服务器把它们标为 isMine），没有时暂无称呼。实名时显示查看者本人。匿名评论绝不显示查看者的名字。
+ * How the viewer's next comment on `post` renders before the server has it. On their own anonymous post it is
+ * always 楼主; on their own signed post it is them, marked 楼主. Anonymous elsewhere, it takes the alias the viewer's
+ * earlier anonymous comments there already show (the server marks them isMine), or none yet. Signed, it is the
+ * viewer. Never the viewer's name for an anonymous comment.
+ * 查看者在 `post` 下的下一条评论在服务器收到之前如何显示。在自己的匿名帖下永远是「楼主」；在自己的实名帖下是本人，并标为「楼主」。
+ * 在别处匿名时，使用查看者之前在那里的匿名评论已显示的称呼（服务器把它们标为 isMine），没有时暂无称呼。实名时显示查看者本人。
+ * 匿名评论绝不显示查看者的名字。
  */
-export function localVoiceFor(post: Pick<WallPost, 'isMine'>, comments: readonly WallComment[], anonymous: boolean, me: WallPerson | null): LocalVoice {
-  if (post.isMine) return { kind: 'anonymous', alias: 0 };
+export function localVoiceFor(
+  post: Pick<WallPost, 'isMine'> & Partial<Pick<WallPost, 'anonymous' | 'author'>>,
+  comments: readonly WallComment[],
+  anonymous: boolean,
+  me: WallPerson | null,
+): LocalVoice {
+  if (post.isMine) {
+    const person = post.anonymous === false ? (post.author ?? me) : null;
+    return person ? { kind: 'signed', person, op: true } : { kind: 'anonymous', alias: 0 };
+  }
   if (!anonymous && me) return { kind: 'signed', person: me };
   for (const comment of comments) {
     if (comment.isMine && comment.voice.kind === 'anonymous') return { kind: 'anonymous', alias: comment.voice.alias };
@@ -555,58 +694,95 @@ export function forgetHiddenPost<S extends WallState>(state: S, postId: string):
 /* Pinning */
 /* 置顶 */
 
-/** Newest first, as 最新 orders its pages: by time, then by id. */
-/** 与「最新」的分页顺序一致，新的在前：先比时间，再比 id。 */
-function newerThan(a: Pick<WallPost, 'createdAt' | 'id'>, b: Pick<WallPost, 'createdAt' | 'id'>): boolean {
-  return a.createdAt === b.createdAt ? a.id > b.id : a.createdAt > b.createdAt;
+/** The time 最新 orders by: publishing, moved forward by 擦亮. */
+/** 「最新」排序所依据的时间：发布时间，擦亮后前移。 */
+export function feedTime(post: Pick<WallPost, 'createdAt' | 'bumpedAt'>): string {
+  return post.bumpedAt ?? post.createdAt;
+}
+
+/** Newest first, as 最新 orders its pages: by feed time, then by id. */
+/** 与「最新」的分页顺序一致，新的在前：先比排序时间，再比 id。 */
+function newerThan(a: Pick<WallPost, 'createdAt' | 'bumpedAt' | 'id'>, b: Pick<WallPost, 'createdAt' | 'bumpedAt' | 'id'>): boolean {
+  const left = feedTime(a);
+  const right = feedTime(b);
+  return left === right ? a.id > b.id : left > right;
 }
 
 /**
- * A moderator pinned or unpinned a post. Pinned, it leads 最新's pinned posts (newest pin first) and leaves the
- * stream; unpinned, it goes back into the stream at its place in time, or waits for a later page when that place
- * is past what is loaded. Laid again over a late answer, it changes nothing that already agrees.
- * 管理员置顶或取消置顶了一条帖子。置顶后它排在「最新」置顶帖子的最前面（最近置顶的在前），并离开普通列表；取消置顶后它按时间回到普通列表中
- * 的位置，如果那个位置超出了已加载的范围，就等后面的分页带上它。在迟到的回复上再次应用时，已经一致的部分不会改变。
+ * The post put into a 最新 stream at its place in time, or left out when that place is past what is loaded and a
+ * later page will bring it.
+ * 把帖子按时间放进「最新」普通列表中的位置；如果那个位置超出了已加载的范围，就不放，等后面的分页带上它。
+ */
+function placeByTime(list: WallList, post: WallPost, posts: Readonly<Record<string, WallPost>>): WallList {
+  if (list.ids.includes(post.id)) return list;
+  const at = list.ids.findIndex((id) => {
+    const other = posts[id];
+    return !!other && newerThan(post, other);
+  });
+  if (at < 0 && list.nextCursor !== null) return list;
+  const ids = [...list.ids];
+  ids.splice(at < 0 ? ids.length : at, 0, post.id);
+  return { ...list, ids };
+}
+
+/**
+ * A moderator pinned or unpinned a post. Pinned, it leads the pinned posts (newest pin first) of every 最新 it fits
+ * (全部 and its own chip, as the server filters them) and leaves their stream; unpinned, it goes back into each
+ * stream at its place in time, or waits for a later page when that place is past what is loaded. Laid again over a
+ * late answer, it changes nothing that already agrees.
+ * 管理员置顶或取消置顶了一条帖子。置顶后它排在所有符合的「最新」（全部和它自己的分类，与服务器的筛选一致）置顶帖子的最前面（最近置顶的在前），
+ * 并离开普通列表；取消置顶后它按时间回到各个普通列表中的位置，如果那个位置超出了已加载的范围，就等后面的分页带上它。
+ * 在迟到的回复上再次应用时，已经一致的部分不会改变。
  */
 export function setPinned<S extends WallState>(state: S, postId: string, pinned: boolean): S {
   const post = state.posts[postId];
   if (!post) return state;
-  const flagged = withPost(state, postId, (current) => (current.pinned === pinned ? current : { ...current, pinned }));
-  if (!flagged.lists.latest) return flagged;
-  return withList(flagged, 'latest', (list) => {
-    if (pinned) {
-      if (list.pinned.includes(postId) && !list.ids.includes(postId)) return list;
-      return { ...list, pinned: list.pinned.includes(postId) ? list.pinned : [postId, ...list.pinned], ids: list.ids.filter((id) => id !== postId) };
-    }
-    if (!list.pinned.includes(postId)) return list;
-    const pinnedIds = list.pinned.filter((id) => id !== postId);
-    if (list.ids.includes(postId)) return { ...list, pinned: pinnedIds };
-    const at = list.ids.findIndex((id) => {
-      const other = flagged.posts[id];
-      return !!other && newerThan(post, other);
+  let next = withPost(state, postId, (current) => (current.pinned === pinned ? current : { ...current, pinned }));
+  const flagged = next.posts[postId] ?? post;
+  for (const { key, query } of feedKeys(next)) {
+    if (query.sort !== 'latest') continue;
+    next = withList(next, key, (list) => {
+      if (pinned) {
+        if (!feedHolds(query, flagged)) return list;
+        if (list.pinned.includes(postId) && !list.ids.includes(postId)) return list;
+        return { ...list, pinned: list.pinned.includes(postId) ? list.pinned : [postId, ...list.pinned], ids: list.ids.filter((id) => id !== postId) };
+      }
+      if (!list.pinned.includes(postId)) return list;
+      const unpinned = { ...list, pinned: list.pinned.filter((id) => id !== postId) };
+      return placeByTime(unpinned, flagged, next.posts);
     });
-    if (at < 0 && list.nextCursor !== null) return { ...list, pinned: pinnedIds };
-    const ids = [...list.ids];
-    ids.splice(at < 0 ? ids.length : at, 0, postId);
-    return { ...list, pinned: pinnedIds, ids };
-  });
+  }
+  return next;
 }
 
 /* Voice of the next comment */
 /* 下一条评论的身份 */
 
-/** 实名 for the next comment on the post, or back to the default 匿名. */
-/** 帖子下的下一条评论设为「实名」，或恢复默认的「匿名」。 */
-export function setSigned<S extends WallState>(state: S, postId: string, signed: boolean): S {
-  if (!!state.signed[postId] === signed) return state;
+/** 实名 (true) or 匿名 (false) for the next comment on the post, or back to the category's default (null). */
+/** 帖子下的下一条评论设为「实名」（true）或「匿名」（false），或恢复为分类的默认身份（null）。 */
+export function setSigned<S extends WallState>(state: S, postId: string, signed: boolean | null): S {
+  if (signed === null ? !(postId in state.signed) : state.signed[postId] === signed) return state;
   const next = { ...state.signed };
-  if (signed) next[postId] = true;
-  else delete next[postId];
+  if (signed === null) delete next[postId];
+  else next[postId] = signed;
   return { ...state, signed: next };
 }
 
-/** Whether a comment on this post would go out as 实名; never on the viewer's own post. */
-/** 这条帖子下的评论是否会以「实名」发出；查看者自己的帖子下永远不会。 */
+/** The voice the comment bar starts with on a post: WALL_CATEGORY_SPECS[category].commentVoice. */
+/** 评论栏在一条帖子下默认的身份：WALL_CATEGORY_SPECS[category].commentVoice。 */
+export function defaultCommentSigned(post: Pick<WallPost, 'category'>): boolean {
+  return WALL_CATEGORY_SPECS[post.category].commentVoice === 'signed';
+}
+
+/**
+ * Whether a comment on this post would go out as 实名: the member's choice, else the category's default. On the
+ * viewer's own post it is fixed by the post: signed on a signed post, 楼主 on an anonymous one.
+ * 这条帖子下的评论是否会以「实名」发出：成员的选择，没有时按分类的默认身份。在查看者自己的帖子下由帖子决定：实名帖为实名，匿名帖为「楼主」。
+ */
 export function commentsSigned(state: WallState, postId: string): boolean {
-  return !!state.signed[postId] && state.posts[postId]?.isMine !== true;
+  const post = state.posts[postId];
+  if (post?.isMine) return !post.anonymous;
+  const chosen = state.signed[postId];
+  if (chosen !== undefined) return chosen;
+  return post ? defaultCommentSigned(post) : false;
 }

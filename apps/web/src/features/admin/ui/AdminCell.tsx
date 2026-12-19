@@ -21,6 +21,17 @@ const LINE_INSET: Record<CellInset, string> = {
   none: '',
 };
 
+/**
+ * The line between two cells. A half-pixel border, not a half-pixel box: the browser draws a thin border as at least
+ * one device pixel wherever it lands, while a 0.5px-tall box can round away to nothing at some offsets, which left
+ * most rows of a long list without a line.
+ * 两个单元格之间的分隔线。用半像素的边框，而不是半像素高的方块：细边框无论落在哪里，浏览器都至少画出一个设备像素；0.5px 高的方块在某些位置
+ * 会被舍入为零，长列表中的大多数行因此没有分隔线。
+ */
+export function Hairline({ className = '' }: { className?: string }) {
+  return <div aria-hidden className={`border-t-[0.5px] border-wx-line ${className}`} />;
+}
+
 export function AdminGroup({
   title,
   footer,
@@ -48,7 +59,7 @@ export function AdminGroup({
         <div className={`bg-white ${insetGroups ? 'overflow-hidden rounded-xl ring-1 ring-black/[0.06]' : ''}`}>
           {items.map((child, index) => (
             <Fragment key={index}>
-              {index > 0 ? <div aria-hidden className={`h-[0.5px] bg-wx-line ${LINE_INSET[inset]}`} /> : null}
+              {index > 0 ? <Hairline className={LINE_INSET[inset]} /> : null}
               {child}
             </Fragment>
           ))}

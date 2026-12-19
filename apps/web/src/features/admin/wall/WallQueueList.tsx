@@ -15,22 +15,22 @@ import { itemKey, itemTarget, wallItemPath } from './wallQueue';
 
 const EMPTY: Record<WallQueueTab, { title: [string, string]; hint: [string, string] }> = {
   pending: {
-    title: ['没有待审核的表白', 'No confessions waiting for review'],
+    title: ['没有待审核的帖子', 'No posts waiting for review'],
     hint: [
-      '含有联系方式的表白，以及开启发布前审核时的每一条表白，会在这里等你处理。',
-      'Confessions with contact details, and every confession while review before posting is on, wait here.',
+      '含联系方式、链接、敏感词或需要看图的帖子，租房、捞人、避雷和活动，以及开启发布前审核时的每一条帖子，会在这里等你处理。',
+      'Posts with contact details, links, flagged words or images to check, housing, looking-for and warning posts and events, and every post while review before posting is on, wait here.',
     ],
   },
   reports: {
     title: ['没有待处理的投诉', 'No reports waiting'],
     hint: [
-      `有人投诉表白或评论时会出现在这里。收到 ${WALL_AUTO_HIDE_REPORTS} 位同学投诉的内容会先自动隐藏。`,
-      `Reported confessions and comments show up here. Anything ${WALL_AUTO_HIDE_REPORTS} members report is hidden until someone decides.`,
+      `有人投诉帖子或评论时会出现在这里，紧急投诉排在前面。紧急投诉一次就先撤下；其他投诉满 ${WALL_AUTO_HIDE_REPORTS} 人才自动隐藏。`,
+      `Reported posts and comments show up here, urgent ones first. One urgent report takes content down at once; other reports hide it once ${WALL_AUTO_HIDE_REPORTS} members have reported it.`,
     ],
   },
   hidden: {
     title: ['没有已隐藏的内容', 'Nothing is hidden'],
-    hint: ['被管理员隐藏或因多人投诉自动隐藏的表白和评论会出现在这里，可以恢复。', 'Confessions and comments taken down by an officer or by reports show up here, and can be restored.'],
+    hint: ['被管理员隐藏或因投诉自动隐藏的帖子和评论会出现在这里，可以恢复。', 'Posts and comments taken down by an officer or by reports show up here, and can be restored.'],
   },
 };
 
@@ -38,10 +38,13 @@ type More = 'idle' | 'loading' | 'failed';
 
 /**
  * One queue of the 表白墙 section (待审核, 投诉 or 已隐藏): rows with the text on the post's colour, each opening its
- * item beside the list from 1280px or in its own screen below that. More pages load as the end of the list comes
- * into view, with a button as the fallback. A line at the end reminds moderators what they never see.
+ * item beside the list from 1280px or in its own screen below that. 投诉 keeps the server's order: items with an
+ * urgent report first. More pages load as the end of the list comes
+ * into view, with a button as the fallback. A line at the end reminds moderators what they never see, and that their
+ * own content is in the list too but is left to another moderator.
  * 表白墙板块的一个队列（待审核、投诉或已隐藏）：每行在帖子底色上显示文字，从 1280px 起在列表旁边打开该条，更窄时在单独的界面中打开。
- * 列表末尾进入视野时加载更多，并保留一个按钮作为后备。列表末尾有一行提醒管理员哪些内容永远看不到。
+ * 「投诉」保持服务器给出的顺序：有紧急投诉的内容在前。
+ * 列表末尾进入视野时加载更多，并保留一个按钮作为后备。列表末尾有一行提醒管理员哪些内容永远看不到，以及自己的内容也在列表中，但交给其他管理员处理。
  */
 export function WallQueueList({ tab, tabs, selectedKey }: { tab: WallQueueTab; tabs: readonly WallTab[]; selectedKey: string | null }) {
   const tr = useTr();
@@ -107,7 +110,7 @@ export function WallQueueList({ tab, tabs, selectedKey }: { tab: WallQueueTab; t
   }
 
   return (
-    <AdminScreen title={tr('表白墙', 'Confession wall')} back={back} top sub={<WallTabBar tabs={tabs} tab={tab} />}>
+    <AdminScreen title={tr('表白墙', 'Campus wall')} back={back} top sub={<WallTabBar tabs={tabs} tab={tab} />}>
       <div ref={listRef}>
         {page && query.error ? <LoadFailed error={query.error} onRetry={() => void query.refresh()} /> : null}
         {body}
@@ -122,8 +125,8 @@ export function WallQueueList({ tab, tabs, selectedKey }: { tab: WallQueueTab; t
       ) : null}
       <p className={`pt-4 text-[13px] leading-relaxed text-wx-meta ${insetGroups ? 'px-1' : 'px-4'}`}>
         {tr(
-          '表白和匿名评论不显示作者，你看到的就是成员看到的。你自己写的内容不会出现在这里。每一次处理都会写进操作记录。',
-          'Confessions and anonymous comments never show their author: you see what members see. Your own posts and comments never appear here. Every decision goes into the action log.',
+          '匿名帖子和匿名评论不显示作者，你看到的就是成员看到的。每位管理员看到的列表都一样；你自己发的内容也在这里，但要交给其他管理员处理。每一次处理都会写进操作记录。',
+          'Anonymous posts and comments never show their author: you see what members see. Every moderator sees the same list; your own posts and comments are here too, but another moderator handles them. Every decision goes into the action log.',
         )}
       </p>
     </AdminScreen>

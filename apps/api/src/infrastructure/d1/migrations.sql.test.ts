@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createSqliteD1, migrationFiles, sqlite, type SqliteD1 } from './testing/sqlite-d1';
+import { listWallLatest } from './wall-posts';
 
 /**
- * Migrations 0017 (timetable), 0018 (channel icons), 0019 (stickers) and 0020 (wall) on real SQLite: they apply on top
- * of a database that already has rows, keep those rows, and enforce what their tables promise. Store and route tests
- * cover the queries.
- * 迁移 0017（课表）、0018（频道图标）、0019（表情）和 0020（表白墙）在真实 SQLite 上的检查：它们能在已有数据的数据库上执行、保留已有的行，
- * 并保证表所承诺的约束。查询本身由各存储和接口的测试覆盖。
+ * Migrations 0017 (timetable), 0018 (channel icons), 0019 (stickers), 0020 (wall), 0021 (wall v2) and 0022 (wall v2
+ * backfill) on real SQLite: they apply on top of a database that already has rows, keep those rows, and enforce what
+ * their tables promise. Store and route tests cover the queries.
+ * 迁移 0017（课表）、0018（频道图标）、0019（表情）、0020（表白墙）、0021（表白墙 v2）和 0022（表白墙 v2 回填）在真实 SQLite 上的检查：
+ * 它们能在已有数据的数据库上执行、保留已有的行，并保证表所承诺的约束。查询本身由各存储和接口的测试覆盖。
  */
 
 const NOW = '2026-10-24T16:00:00.000Z';
@@ -350,7 +351,7 @@ describe.skipIf(!sqlite)('migration 0020 (wall)', () => {
       d1.migrate({ to: 19 });
       member(d1, 'm1');
       d1.rows("INSERT INTO notification_prefs (member_id, messages, events, preview, moments, timetable, updated_at) VALUES ('m1', 0, 1, 1, 0, 1, ?)", NOW);
-      d1.migrate({ from: 20 });
+      d1.migrate({ from: 20, to: 20 });
       expect(d1.rows('SELECT messages, moments, timetable, wall FROM notification_prefs')).toEqual([{ messages: 0, moments: 0, timetable: 1, wall: 1 }]);
       const tables = d1.rows<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'wall_%' ORDER BY name").map((row) => row.name);
       expect(tables).toEqual(['wall_actions', 'wall_aliases', 'wall_comments', 'wall_likes', 'wall_mutes', 'wall_notices', 'wall_posts', 'wall_reports', 'wall_settings']);
@@ -453,9 +454,11 @@ describe.skipIf(!sqlite)('migration 0020 (wall)', () => {
     });
 
     it('walks the feed, the inbox and the log by their indexes', () => {
+      // Since 0021 the feed is ordered by feed_at, which a 擦亮 moves forward.
+      // 自 0021 起，信息流按 feed_at 排序，擦亮会让它向前移动。
       const feed = d1
         .explain({
-          sql: "SELECT id FROM wall_posts WHERE status = 'published' AND deleted_at IS NULL AND pinned_at IS NULL ORDER BY published_at DESC, id DESC LIMIT 21",
+          sql: "SELECT id FROM wall_posts WHERE status = 'published' AND deleted_at IS NULL AND pinned_at IS NULL ORDER BY feed_at DESC, id DESC LIMIT 21",
           params: [],
         })
         .join('\n');
@@ -468,5 +471,342 @@ describe.skipIf(!sqlite)('migration 0020 (wall)', () => {
       expect(log).toMatch(/wall_actions_log/);
       expect(log).not.toMatch(/TEMP B-TREE/);
     });
+  });
+});
+
+describe.skipIf(!sqlite)('migration 0021 (wall v2)', () => {
+  const OLD_POST = 'INSERT INTO wall_posts (id, author_id, client_id, body, to_line, theme, status, hold_reason, created_at, published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)';
+  const v2Post = (d1: SqliteD1, id: string, authorId: string, fields: Record<string, unknown> = {}) => {
+    const row = { category: 'market', kind: 'sell', anonymous: 0, media_count: 0, status: 'published', ...fields };
+    d1.rows(
+      `INSERT INTO wall_posts (id, author_id, client_id, category, kind, anonymous, title, body, theme, status, media_count, created_at, published_at, feed_at)
+       VALUES (?, ?, ?, ?, ?, ?, '台灯', '', 'sand', ?, ?, ?, ?, ?)`,
+      id,
+      authorId,
+      `cid_${id}`,
+      row.category,
+      row.kind,
+      row.anonymous,
+      row.status,
+      row.media_count,
+      NOW,
+      NOW,
+      NOW,
+    );
+  };
+  const key = (n: number) => `wall/${n.toString(16).padStart(32, '0')}.jpg`;
+  const upload = (d1: SqliteD1, n: number, memberId: string) =>
+    d1.rows('INSERT INTO wall_uploads (object_key, member_id, width, height, bytes, created_at) VALUES (?, ?, 800, 600, 1000, ?)', key(n), memberId, NOW);
+  const media = (d1: SqliteD1, postId: string, position: number, objectKey: string, previewKey: string) =>
+    d1.rows('INSERT INTO wall_media (post_id, position, object_key, preview_key, width, height) VALUES (?, ?, ?, ?, 800, 600)', postId, position, objectKey, previewKey);
+
+  it('follows 0020 in order', () => {
+    const names = migrationFiles().map((migration) => migration.name);
+    expect(names.indexOf('0021_wall_v2.sql')).toBe(names.indexOf('0020_wall.sql') + 1);
+  });
+
+  it('applies on top of 0020, turning every post into an anonymous 表白 and keeping every row of every wall table', () => {
+    const d1 = createSqliteD1({ migrate: false });
+    try {
+      d1.migrate({ to: 20 });
+      member(d1, 'm1');
+      member(d1, 'm2');
+      const later = '2026-10-25T09:00:00.000Z';
+      d1.rows(OLD_POST, 'wps_pub', 'm1', 'cid_1', '喜欢你', '三楼', 'sage', 'published', null, NOW, later);
+      d1.rows(OLD_POST, 'wps_contact', 'm1', 'cid_2', '加我', null, 'plum', 'pending', 'contact', NOW, null);
+      d1.rows(OLD_POST, 'wps_review', 'm2', 'cid_3', '你好', null, 'plum', 'pending', 'review', NOW, null);
+      d1.rows(OLD_POST, 'wps_hidden', 'm2', 'cid_4', '隐藏', null, 'plum', 'hidden', null, NOW, NOW);
+      d1.rows("INSERT INTO wall_aliases (post_id, member_id, alias) VALUES ('wps_pub', 'm1', 0), ('wps_pub', 'm2', 1)");
+      d1.rows("INSERT INTO wall_comments (id, post_id, author_id, client_id, anonymous, alias, body, created_at) VALUES ('wcm_1', 'wps_pub', 'm2', 'cid_c1', 1, 1, '加油', ?)", NOW);
+      d1.rows("INSERT INTO wall_likes (post_id, member_id, created_at) VALUES ('wps_pub', 'm2', ?)", NOW);
+      d1.rows(
+        `INSERT INTO wall_reports (id, reporter_id, target_type, target_id, post_id, reason, note, snapshot, status, resolved_by, resolved_at, created_at)
+         VALUES ('wrp_1', 'm2', 'post', 'wps_pub', 'wps_pub', 'privacy', '是我', '喜欢你', 'open', NULL, NULL, ?),
+                ('wrp_2', 'm1', 'comment', 'wcm_1', 'wps_pub', 'spam', NULL, '加油', 'dismissed', 'm2', ?, ?)`,
+        NOW,
+        later,
+        NOW,
+      );
+      d1.rows(
+        `INSERT INTO wall_actions (id, actor_id, action, target_type, target_id, post_id, excerpt, reason, created_at)
+         VALUES ('wac_1', 'm2', 'reveal_author', 'comment', 'wcm_1', 'wps_pub', '加油', '骚扰', ?), ('wac_2', NULL, 'auto_hide', 'post', 'wps_hidden', 'wps_hidden', '隐藏', NULL, ?)`,
+        NOW,
+        later,
+      );
+      // A like notice, an automatic hidden notice and a mute, which reference posts and members but no rebuilt table.
+      // 一条心动消息、一条自动隐藏消息和一条禁言，它们引用帖子和成员，但不引用任何重建的表。
+      d1.rows(
+        `INSERT INTO wall_notices (id, recipient_id, kind, post_id, actor_id, text, auto_hidden, created_at, read_at)
+         VALUES ('wnt_like', 'm1', 'like', 'wps_pub', 'm2', NULL, 0, ?, NULL), ('wnt_hidden', 'm2', 'hidden', 'wps_hidden', NULL, NULL, 1, ?, ?)`,
+        NOW,
+        later,
+        later,
+      );
+      d1.rows(
+        `INSERT INTO wall_mutes (id, member_id, target_type, target_id, post_id, excerpt, until, reason, created_by, created_at, lifted_at, lifted_by)
+         VALUES ('wmu_1', 'm2', 'comment', 'wcm_1', 'wps_pub', '加油', ?, '骚扰', 'm1', ?, NULL, NULL)`,
+        later,
+        NOW,
+      );
+      const before = {
+        reports: d1.rows('SELECT * FROM wall_reports ORDER BY id'),
+        actions: d1.rows('SELECT * FROM wall_actions ORDER BY id'),
+        notices: d1.rows('SELECT * FROM wall_notices ORDER BY id'),
+        mutes: d1.rows('SELECT * FROM wall_mutes ORDER BY id'),
+      };
+      expect(before.notices).toHaveLength(2);
+      expect(before.mutes).toHaveLength(1);
+      d1.migrate({ from: 21, to: 21 });
+
+      expect(
+        d1.rows(
+          'SELECT id, category, kind, anonymous, title, to_line, details, media_count, published_at, feed_at, bumped_at, resolved_at, expires_at, theme, hold_reason FROM wall_posts ORDER BY id',
+        ),
+      ).toEqual([
+        { id: 'wps_contact', category: 'crush', kind: 'confess', anonymous: 1, title: null, to_line: null, details: '{}', media_count: 0, published_at: null, feed_at: null, bumped_at: null, resolved_at: null, expires_at: null, theme: 'plum', hold_reason: 'contact' },
+        { id: 'wps_hidden', category: 'crush', kind: 'confess', anonymous: 1, title: null, to_line: null, details: '{}', media_count: 0, published_at: NOW, feed_at: NOW, bumped_at: null, resolved_at: null, expires_at: null, theme: 'plum', hold_reason: null },
+        { id: 'wps_pub', category: 'crush', kind: 'confess', anonymous: 1, title: null, to_line: '三楼', details: '{}', media_count: 0, published_at: later, feed_at: later, bumped_at: null, resolved_at: null, expires_at: null, theme: 'sage', hold_reason: null },
+        { id: 'wps_review', category: 'crush', kind: 'confess', anonymous: 1, title: null, to_line: null, details: '{}', media_count: 0, published_at: null, feed_at: null, bumped_at: null, resolved_at: null, expires_at: null, theme: 'plum', hold_reason: 'review' },
+      ]);
+      // Every pending post keeps its reason as a hold row.
+      // 每条待审核帖子的原因都保留为一行审核原因。
+      expect(d1.rows('SELECT post_id, reason FROM wall_post_holds ORDER BY post_id')).toEqual([
+        { post_id: 'wps_contact', reason: 'contact' },
+        { post_id: 'wps_review', reason: 'review' },
+      ]);
+      // The rebuilt leaf tables keep every row and column, reports start without a triggered hide, and old log rows
+      // without meta.
+      // 重建的叶子表保留每一行和每一列，投诉一开始都没有触发隐藏，旧的操作记录没有 meta。
+      expect(d1.rows('SELECT * FROM wall_reports ORDER BY id')).toEqual(before.reports.map((row) => ({ ...row, triggered_hide: 0 })));
+      expect(d1.rows('SELECT * FROM wall_actions ORDER BY id')).toEqual(before.actions.map((row) => ({ ...row, meta: null })));
+      // The children of wall_posts are untouched, notices and mutes included, row for row.
+      // wall_posts 的子表没有被改动，消息和禁言也逐行保持原样。
+      expect(d1.rows('SELECT * FROM wall_notices ORDER BY id')).toEqual(before.notices);
+      expect(d1.rows('SELECT * FROM wall_mutes ORDER BY id')).toEqual(before.mutes);
+      expect(count(d1, 'SELECT count(*) AS n FROM wall_comments')).toBe(1);
+      expect(count(d1, 'SELECT count(*) AS n FROM wall_likes')).toBe(1);
+      expect(count(d1, 'SELECT count(*) AS n FROM wall_aliases')).toBe(2);
+      expect(d1.rows('PRAGMA foreign_key_check')).toEqual([]);
+      const tables = d1.rows<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'wall_%' ORDER BY name").map((row) => row.name);
+      expect(tables).toEqual([
+        'wall_actions',
+        'wall_aliases',
+        'wall_comments',
+        'wall_likes',
+        'wall_media',
+        'wall_mutes',
+        'wall_notices',
+        'wall_post_holds',
+        'wall_posts',
+        'wall_reports',
+        'wall_settings',
+        'wall_uploads',
+      ]);
+      const indexes = d1
+        .rows<{ name: string; sql: string }>(
+          "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name IN ('wall_reports', 'wall_actions', 'wall_posts', 'wall_uploads') AND sql IS NOT NULL ORDER BY name",
+        )
+        .map((row) => `${row.name}: ${row.sql.replace(/\s+/g, ' ')}`);
+      expect(indexes).toEqual([
+        'wall_actions_actor: CREATE INDEX wall_actions_actor ON wall_actions (actor_id, action, created_at)',
+        'wall_actions_log: CREATE INDEX wall_actions_log ON wall_actions (created_at DESC, id DESC)',
+        'wall_actions_target: CREATE INDEX wall_actions_target ON wall_actions (target_type, target_id, action)',
+        'wall_posts_author: CREATE INDEX wall_posts_author ON wall_posts (author_id, created_at)',
+        'wall_posts_category_feed: CREATE INDEX wall_posts_category_feed ON wall_posts (category, status, feed_at DESC, id DESC)',
+        'wall_posts_feed: CREATE INDEX wall_posts_feed ON wall_posts (status, feed_at DESC, id DESC)',
+        'wall_posts_pinned: CREATE INDEX wall_posts_pinned ON wall_posts (pinned_at) WHERE pinned_at IS NOT NULL',
+        'wall_posts_queue: CREATE INDEX wall_posts_queue ON wall_posts (status, created_at, id)',
+        "wall_reports_open: CREATE UNIQUE INDEX wall_reports_open ON wall_reports (reporter_id, target_type, target_id) WHERE status = 'open'",
+        'wall_reports_queue: CREATE INDEX wall_reports_queue ON wall_reports (status, created_at)',
+        'wall_reports_reporter: CREATE INDEX wall_reports_reporter ON wall_reports (reporter_id, created_at)',
+        'wall_reports_target: CREATE INDEX wall_reports_target ON wall_reports (target_type, target_id, status)',
+        'wall_uploads_created: CREATE INDEX wall_uploads_created ON wall_uploads (created_at)',
+        'wall_uploads_member: CREATE INDEX wall_uploads_member ON wall_uploads (member_id, created_at)',
+      ]);
+      // A member delete still cascades through the rebuilt tables.
+      // 删除成员仍会级联到重建的表。
+      d1.rows("DELETE FROM members WHERE id = 'm2'");
+      expect(d1.rows('SELECT id, resolved_by FROM wall_reports')).toEqual([{ id: 'wrp_2', resolved_by: null }]);
+      expect(d1.rows('SELECT id, actor_id FROM wall_actions ORDER BY id')).toEqual([
+        { id: 'wac_1', actor_id: null },
+        { id: 'wac_2', actor_id: null },
+      ]);
+    } finally {
+      d1.close();
+    }
+  });
+
+  describe('constraints', () => {
+    let d1: SqliteD1;
+
+    beforeEach(() => {
+      d1 = createSqliteD1();
+      member(d1, 'm1');
+      member(d1, 'm2');
+    });
+
+    afterEach(() => {
+      d1.close();
+    });
+
+    it('keeps identity a flag, the image count within 0..9 and holds to the known reasons', () => {
+      v2Post(d1, 'wps_1', 'm1');
+      expect(() => v2Post(d1, 'wps_2', 'm1', { anonymous: 2 })).toThrow(/CHECK constraint/);
+      expect(() => v2Post(d1, 'wps_3', 'm1', { media_count: 10 })).toThrow(/CHECK constraint/);
+      expect(() => v2Post(d1, 'wps_4', 'm1', { media_count: -1 })).toThrow(/CHECK constraint/);
+      v2Post(d1, 'wps_5', 'm1', { media_count: 9 });
+      for (const reason of ['contact', 'link', 'keyword', 'image', 'category', 'review']) d1.rows('INSERT INTO wall_post_holds (post_id, reason) VALUES (?, ?)', 'wps_1', reason);
+      expect(() => d1.rows("INSERT INTO wall_post_holds (post_id, reason) VALUES ('wps_1', 'spam')")).toThrow(/CHECK constraint/);
+      expect(() => d1.rows("INSERT INTO wall_post_holds (post_id, reason) VALUES ('wps_1', 'link')")).toThrow(/UNIQUE constraint/);
+      expect(() => d1.rows("INSERT INTO wall_post_holds (post_id, reason) VALUES ('nope', 'link')")).toThrow(/FOREIGN KEY constraint/);
+    });
+
+    it('gives each image one position of 0..8 and each key one post', () => {
+      v2Post(d1, 'wps_1', 'm1');
+      v2Post(d1, 'wps_2', 'm1');
+      media(d1, 'wps_1', 0, key(1), key(2));
+      media(d1, 'wps_1', 8, key(3), key(4));
+      expect(() => media(d1, 'wps_1', 9, key(5), key(6))).toThrow(/CHECK constraint/);
+      expect(() => media(d1, 'wps_1', 0, key(5), key(6))).toThrow(/UNIQUE constraint/);
+      expect(() => media(d1, 'wps_2', 0, key(1), key(6))).toThrow(/UNIQUE constraint/);
+      expect(() => media(d1, 'wps_2', 0, key(5), key(2))).toThrow(/UNIQUE constraint/);
+      expect(() => media(d1, 'nope', 0, key(5), key(6))).toThrow(/FOREIGN KEY constraint/);
+    });
+
+    it('drops holds and images with their post, and uploads with their member', () => {
+      v2Post(d1, 'wps_1', 'm1');
+      d1.rows("INSERT INTO wall_post_holds (post_id, reason) VALUES ('wps_1', 'image')");
+      media(d1, 'wps_1', 0, key(1), key(2));
+      upload(d1, 1, 'm1');
+      upload(d1, 2, 'm1');
+      upload(d1, 3, 'm2');
+      expect(() => upload(d1, 1, 'm2')).toThrow(/UNIQUE constraint/);
+      expect(() => upload(d1, 4, 'nobody')).toThrow(/FOREIGN KEY constraint/);
+      d1.rows("DELETE FROM wall_posts WHERE id = 'wps_1'");
+      expect(count(d1, 'SELECT count(*) AS n FROM wall_post_holds')).toBe(0);
+      expect(count(d1, 'SELECT count(*) AS n FROM wall_media')).toBe(0);
+      d1.rows("DELETE FROM members WHERE id = 'm1'");
+      expect(d1.rows('SELECT object_key FROM wall_uploads')).toEqual([{ object_key: key(3) }]);
+    });
+
+    it('accepts the ten report reasons with triggered_hide, and move_post in the log', () => {
+      v2Post(d1, 'wps_1', 'm1');
+      const report = (id: string, reason: string, triggered = 0) =>
+        d1.rows(
+          "INSERT INTO wall_reports (id, reporter_id, target_type, target_id, post_id, reason, snapshot, created_at, triggered_hide) VALUES (?, 'm2', 'post', ?, 'wps_1', ?, '台灯', ?, ?)",
+          id,
+          `target_${id}`,
+          reason,
+          NOW,
+          triggered,
+        );
+      ['about_me', 'privacy', 'sexual', 'threat', 'harassment', 'scam', 'cheating', 'spam', 'rumour', 'other'].forEach((reason, i) => report(`wrp_${i}`, reason, i % 2));
+      expect(() => report('wrp_x', 'boring')).toThrow(/CHECK constraint/);
+      expect(() => report('wrp_y', 'spam', 2)).toThrow(/CHECK constraint/);
+      expect(d1.rows("SELECT status, triggered_hide FROM wall_reports WHERE id = 'wrp_0'")).toEqual([{ status: 'open', triggered_hide: 0 }]);
+      d1.rows("INSERT INTO wall_actions (id, actor_id, action, target_type, target_id, post_id, created_at) VALUES ('wac_1', 'm1', 'move_post', 'post', 'wps_1', 'wps_1', ?)", NOW);
+      expect(() => d1.rows("INSERT INTO wall_actions (id, actor_id, action, created_at) VALUES ('wac_2', 'm1', 'delete_post', ?)", NOW)).toThrow(/CHECK constraint/);
+    });
+
+    it('walks the whole feed and one category by their indexes, and sweeps uploads by age', () => {
+      const plan = (sql: string, params: unknown[] = []) => d1.explain({ sql, params }).join('\n');
+      const all = plan("SELECT id FROM wall_posts WHERE status = 'published' AND deleted_at IS NULL AND pinned_at IS NULL ORDER BY feed_at DESC, id DESC LIMIT 21");
+      expect(all).toMatch(/USING INDEX wall_posts_feed/);
+      expect(all).not.toMatch(/TEMP B-TREE/);
+      const one = plan("SELECT id FROM wall_posts WHERE category = ? AND status = 'published' AND deleted_at IS NULL ORDER BY feed_at DESC, id DESC LIMIT 21", ['market']);
+      expect(one).toMatch(/USING INDEX wall_posts_category_feed/);
+      expect(one).not.toMatch(/TEMP B-TREE/);
+      const stale = plan('SELECT object_key FROM wall_uploads WHERE created_at < ? ORDER BY created_at LIMIT 100', [NOW]);
+      expect(stale).toMatch(/wall_uploads_created/);
+      expect(stale).not.toMatch(/TEMP B-TREE/);
+      // Every report asks whether a moderator cleared its item before; wall_actions_target answers without a scan.
+      // 每次投诉都会询问管理员此前是否处理过这条内容；wall_actions_target 无需扫描即可回答。
+      const cleared = plan(
+        "SELECT 1 FROM wall_actions WHERE target_type = ? AND target_id = ? AND action IN ('approve_post', 'restore_post', 'restore_comment', 'dismiss_reports')",
+        ['post', 'wps_1'],
+      );
+      expect(cleared).toMatch(/USING COVERING INDEX wall_actions_target/);
+    });
+  });
+});
+
+describe.skipIf(!sqlite)('migration 0022 (wall v2 backfill)', () => {
+  const OLD_POST = 'INSERT INTO wall_posts (id, author_id, client_id, body, to_line, theme, status, hold_reason, created_at, published_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)';
+  const minute = (n: number) => new Date(Date.parse(NOW) + n * 60_000).toISOString();
+
+  it('follows 0021 in order', () => {
+    const names = migrationFiles().map((migration) => migration.name);
+    expect(names.indexOf('0022_wall_v2_backfill.sql')).toBe(names.indexOf('0021_wall_v2.sql') + 1);
+  });
+
+  it('brings posts the v1 Worker wrote after 0021 into 最新 on the page they belong to, and their reasons into the holds', async () => {
+    const d1 = createSqliteD1({ migrate: false });
+    try {
+      d1.migrate({ to: 21 });
+      member(d1, 'm1');
+      // 30 posts the v2 Worker wrote, one a minute.
+      // v2 Worker 写入的 30 条帖子，每分钟一条。
+      for (let i = 0; i < 30; i += 1) {
+        d1.rows(
+          `INSERT INTO wall_posts (id, author_id, client_id, body, theme, status, created_at, published_at, feed_at)
+           VALUES (?, 'm1', ?, '表白', 'plum', 'published', ?, ?, ?)`,
+          `wps_v2_${i.toString().padStart(2, '0')}`,
+          `cid_v2_${i}`,
+          minute(i),
+          minute(i),
+          minute(i),
+        );
+      }
+      // What the v1 Worker wrote between the migration and the deploy: a post published at once (newest, so page 1),
+      // a held post it approved later with an older publish time (page 2), and a post it still holds.
+      // v1 Worker 在迁移与部署之间写入的内容：一条立即发布的帖子（最新，因此在第 1 页），一条后来由它通过审核、发布时间较早的帖子（第 2 页），
+      // 以及一条仍在等待审核的帖子。
+      d1.rows(OLD_POST, 'wps_v1_new', 'm1', 'cid_v1_1', '新的', null, 'plum', 'published', null, minute(40), minute(40));
+      d1.rows(OLD_POST, 'wps_v1_old', 'm1', 'cid_v1_2', '旧的', null, 'plum', 'pending', 'review', minute(0), null);
+      d1.rows("UPDATE wall_posts SET status = 'published', published_at = ? WHERE id = 'wps_v1_old'", minute(5));
+      d1.rows(OLD_POST, 'wps_v1_held', 'm1', 'cid_v1_3', '加我 abc_12345', null, 'plum', 'pending', 'contact', minute(41), null);
+      // A post 擦亮 by the v2 Worker keeps its own feed time.
+      // v2 Worker 擦亮过的帖子保留自己的排序时间。
+      d1.rows('UPDATE wall_posts SET feed_at = ? WHERE id = ?', minute(50), 'wps_v2_00');
+
+      const walk = async () => {
+        const first = await listWallLatest(d1.db, 'reader', { category: null, open: false, now: minute(60) }, null);
+        const second = first.nextCursor ? await listWallLatest(d1.db, 'reader', { category: null, open: false, now: minute(60) }, first.nextCursor) : null;
+        return { first: first.posts.map((post) => post.id), second: second?.posts.map((post) => post.id) ?? [] };
+      };
+      // Before 0022 neither shows on any page: a NULL feed time sorts last and never passes the page cursor.
+      // 执行 0022 之前，两条都不会出现在任何一页：NULL 排序时间排在最后，也永远无法通过分页游标。
+      const lost = await walk();
+      expect([...lost.first, ...lost.second]).toHaveLength(30);
+      expect([...lost.first, ...lost.second]).not.toContain('wps_v1_old');
+      expect([...lost.first, ...lost.second]).not.toContain('wps_v1_new');
+
+      d1.migrate({ from: 22 });
+      const found = await walk();
+      expect(found.first).toHaveLength(20);
+      expect(found.first.slice(0, 2)).toEqual(['wps_v2_00', 'wps_v1_new']);
+      expect(found.second).toContain('wps_v1_old');
+      expect(found.second).not.toContain('wps_v1_new');
+      expect(new Set([...found.first, ...found.second]).size).toBe(32);
+      expect(d1.rows("SELECT feed_at FROM wall_posts WHERE id IN ('wps_v1_old', 'wps_v1_held', 'wps_v2_00') ORDER BY id")).toEqual([
+        { feed_at: null },
+        { feed_at: minute(5) },
+        { feed_at: minute(50) },
+      ]);
+      expect(d1.rows('SELECT post_id, reason FROM wall_post_holds ORDER BY post_id')).toEqual([{ post_id: 'wps_v1_held', reason: 'contact' }]);
+
+      // Running it again changes nothing, and a post that already has holds keeps exactly those.
+      // 再执行一次不会改变任何东西；已经有审核原因的帖子只保留原有的那些。
+      d1.rows("INSERT INTO wall_post_holds (post_id, reason) VALUES ('wps_v1_held', 'link')");
+      const rows = d1.rows('SELECT id, feed_at FROM wall_posts ORDER BY id');
+      d1.exec(migrationFiles().find((migration) => migration.name === '0022_wall_v2_backfill.sql')?.sql ?? '');
+      expect(d1.rows('SELECT id, feed_at FROM wall_posts ORDER BY id')).toEqual(rows);
+      expect(d1.rows('SELECT post_id, reason FROM wall_post_holds ORDER BY post_id, reason')).toEqual([
+        { post_id: 'wps_v1_held', reason: 'contact' },
+        { post_id: 'wps_v1_held', reason: 'link' },
+      ]);
+    } finally {
+      d1.close();
+    }
   });
 });

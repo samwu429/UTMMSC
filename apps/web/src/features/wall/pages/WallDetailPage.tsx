@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useLocation, useParams, useSearchParams } from 'react-router-dom';
-import { WALL_COMMENT_MAX, normalizeWallText, type WallComment, type WallPost } from '@utmmsc/shared';
+import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
+import { WALL_CATEGORY_LABELS, WALL_COMMENT_MAX, normalizeWallText, type WallComment } from '@utmmsc/shared';
 import { useTr } from '../../../shared/i18n/locale';
 import { ActionSheet, type ActionSheetOption } from '../../../shared/ui/ActionSheet';
 import { useStatusBarColor } from '../../../shared/ui/useStatusBarColor';
@@ -10,12 +10,14 @@ import { CommentBarHost } from '../../moments/comment/CommentBarHost';
 import { useCommentBar, type CommentBarFeature, type CommentTarget } from '../../moments/comment/useCommentBar';
 import { BarButton, WALL_BAR_HEIGHT, WALL_ROOT, WallMessage, WallTopBar } from '../components/WallChrome';
 import { WallCard, WallStatus } from '../components/WallCard';
+import { useWallMediaRenewal } from '../components/WallMedia';
 import { WallCommentRow, type WallReplyRequest } from '../components/WallCommentRow';
 import { WallHideSheet, WallMuteSheet, WallReportSheet, type WallTarget } from '../components/WallSheets';
 import { MoreIcon } from '../components/icons';
 import { OpTag, voiceName } from '../components/Voice';
+import { wallPostMenu, type WallPostMenuHandlers } from '../components/postMenu';
 import { wallCommentActions } from '../commentActions';
-import { WALL_HOME_PATH, WALL_MINE_PATH, WALL_NOTICES_PATH, readWallLinkState } from '../model';
+import { WALL_HOME_PATH, WALL_MINE_PATH, WALL_NOTICES_PATH, WALL_SEARCH_PATH, readWallLinkState } from '../model';
 import { backAfterSheet, useWallBack } from '../navigation';
 import { onWallPush } from '../pushEvents';
 import { commentsSigned } from '../state/wallModel';
@@ -32,20 +34,21 @@ function keepFocus(event: { preventDefault(): void }) {
 }
 
 /**
- * 匿名 / 实名 above the comment field, 匿名 by default and again after every signed comment and whenever the bar
- * closes (bindWallSignedToCommentBar). On the viewer's own post there is no choice: it reads 以楼主身份回复.
- * 评论输入框上方的「匿名 / 实名」，默认「匿名」，每次实名评论之后、以及每次评论栏关闭时（bindWallSignedToCommentBar）也恢复为「匿名」。
- * 在查看者自己的帖子下没有选择：显示「以楼主身份回复」。
+ * 匿名 / 实名 above the comment field. It starts from the category's default (anonymous in 表白, 树洞 and 求助, signed
+ * elsewhere) and goes back to it after every comment and whenever the bar closes (bindWallSignedToCommentBar). On the
+ * viewer's own post there is no choice: 以楼主身份回复, or 以楼主身份回复（实名） on a signed post.
+ * 评论输入框上方的「匿名 / 实名」。默认为分类的默认身份（表白、树洞和求助为匿名，其他为实名），每条评论之后、以及每次评论栏关闭时
+ * （bindWallSignedToCommentBar）都恢复为默认。在查看者自己的帖子下没有选择：显示「以楼主身份回复」，实名帖为「以楼主身份回复（实名）」。
  */
 function VoiceToggle({ postId }: { postId: string }) {
   const tr = useTr();
   const isMine = useWallStore((s) => s.posts[postId]?.isMine ?? false);
-  const signed = useWallStore((s) => !!s.signed[postId]);
+  const signed = useWallStore((s) => commentsSigned(s, postId));
   if (isMine) {
     return (
       <span className="flex shrink-0 items-center gap-1.5 text-brand-700">
         <OpTag />
-        {tr('以楼主身份回复', 'Replying as OP')}
+        {signed ? tr('以楼主身份回复（实名）', 'Replying as OP (signed)') : tr('以楼主身份回复', 'Replying as OP')}
       </span>
     );
   }
@@ -67,7 +70,7 @@ function VoiceToggle({ postId }: { postId: string }) {
                 checked ? (value ? 'bg-amber-500 font-medium text-white' : 'bg-white font-medium text-stone-900 shadow-sm') : 'text-stone-600'
               }`}
             >
-              {value ? tr('实名', 'Named') : tr('匿名', 'Anonymous')}
+              {value ? tr('实名', 'Signed') : tr('匿名', 'Anonymous')}
             </button>
           );
         })}
@@ -85,7 +88,9 @@ const WALL_COMMENT_FEATURE: CommentBarFeature = {
   normalize: normalizeWallText,
   placeholder: (target, tr) => {
     if (target.replyTo) return tr(`回复 ${target.replyTo.person.displayName}`, `Reply to ${target.replyTo.person.displayName}`);
-    return useWallStore.getState().posts[target.postId]?.isMine ? tr('以楼主身份回复', 'Reply as OP') : tr('说点什么…', 'Say something…');
+    const post = useWallStore.getState().posts[target.postId];
+    if (!post?.isMine) return tr('说点什么…', 'Say something…');
+    return post.anonymous ? tr('以楼主身份回复', 'Reply as OP') : tr('以楼主身份回复（实名）', 'Reply as OP (signed)');
   },
   send: (target, text) => useWallStore.getState().sendComment({ postId: target.postId, text, replyToCommentId: target.replyTo?.commentId ?? null }) !== '',
   accessory: (target) => <VoiceToggle postId={target.postId} />,
@@ -125,14 +130,16 @@ function DetailScreen({ postId }: { postId: string }) {
   const signedNext = useWallStore((s) => commentsSigned(s, postId));
   const bar = useCommentBar();
   const from = readWallLinkState(location.state);
-  const goBack = useWallBack(from === 'mine' ? WALL_MINE_PATH : from === 'notices' ? WALL_NOTICES_PATH : WALL_HOME_PATH);
-  const backLabel = from === 'mine' ? tr('我的表白', 'Mine') : from === 'notices' ? tr('消息', 'Notifications') : tr('表白墙', 'Wall');
+  const goBack = useWallBack(from === 'mine' ? WALL_MINE_PATH : from === 'notices' ? WALL_NOTICES_PATH : from === 'search' ? WALL_SEARCH_PATH : WALL_HOME_PATH);
+  const backLabel =
+    from === 'mine' ? tr('我的帖子', 'My posts') : from === 'notices' ? tr('消息', 'Notifications') : from === 'search' ? tr('搜索', 'Search') : tr('表白墙', 'Wall');
   const [sheet, setSheet] = useState<Sheet | null>(null);
-  // Set once the post was deleted or hidden here, so the page leaves without flashing 这条表白不存在或已被隐藏.
-  // 在本页删除或隐藏这条表白后设置，页面离开时不会闪现「这条表白不存在或已被隐藏」。
+  // Set once the post was deleted or hidden here, so the page leaves without flashing 这条帖子不存在或已被隐藏.
+  // 在本页删除或隐藏这条帖子后设置，页面离开时不会闪现「这条帖子不存在或已被隐藏」。
   const [leaving, setLeaving] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
   useStatusBarColor(WALL_PAPER);
+  useWallMediaRenewal();
 
   // Again after the store dropped the detail (a role change), so the page never spins on a dropped answer.
   // store 丢弃详情之后（身份改变）再次加载，页面因此不会因为一个已被丢弃的回复一直转圈。
@@ -144,7 +151,7 @@ function DetailScreen({ postId }: { postId: string }) {
   }, [postId, resets]);
 
   // A link naming a comment this copy lacks (it arrived after the copy was loaded) loads the post again.
-  // 链接指向的评论不在当前副本中（在副本加载之后才到达）时，重新加载这条表白。
+  // 链接指向的评论不在当前副本中（在副本加载之后才到达）时，重新加载这条帖子。
   const ready = detail?.status === 'ready';
   const hasFlash = !flashId || views.some((view) => view.type === 'server' && view.comment.id === flashId);
   useEffect(() => {
@@ -174,20 +181,15 @@ function DetailScreen({ postId }: { postId: string }) {
 
   const onMenu = useCallback((comment: WallComment) => setSheet({ kind: 'comment', comment }), []);
 
-  function postActions(current: WallPost): ActionSheetOption[] {
-    const target: WallTarget = { targetType: 'post', targetId: current.id, postId };
-    const options: ActionSheetOption[] = [];
-    if (current.canReport) options.push({ label: tr('投诉', 'Report'), onSelect: () => setSheet({ kind: 'report', target }) });
-    if (current.canDelete) options.push({ label: tr('删除', 'Delete'), danger: true, onSelect: () => setSheet({ kind: 'deletePost' }) });
-    if (current.canModerate) {
-      if (current.status === undefined || current.status === 'published') {
-        options.push({ label: current.pinned ? tr('取消置顶', 'Unpin') : tr('置顶', 'Pin'), onSelect: () => void useWallStore.getState().pinPost(current.id, !current.pinned) });
-      }
-      options.push({ label: tr('隐藏（管理员）', 'Hide (moderator)'), danger: true, onSelect: () => setSheet({ kind: 'hide', target }) });
-      options.push({ label: tr('禁言作者', 'Mute the author'), danger: true, onSelect: () => setSheet({ kind: 'mute', target }) });
-    }
-    return options;
-  }
+  const handlers: WallPostMenuHandlers = {
+    resolve: (current, resolved) => void useWallStore.getState().resolvePost(current.id, resolved),
+    bump: (current) => void useWallStore.getState().bumpPost(current.id),
+    report: (target) => setSheet({ kind: 'report', target }),
+    remove: () => setSheet({ kind: 'deletePost' }),
+    pin: (current, pinned) => void useWallStore.getState().pinPost(current.id, pinned),
+    hide: (target) => setSheet({ kind: 'hide', target }),
+    mute: (target) => setSheet({ kind: 'mute', target }),
+  };
 
   /**
    * The ··· menu of a stored comment, from wallCommentActions: a hidden comment (only its author and moderators get
@@ -225,7 +227,8 @@ function DetailScreen({ postId }: { postId: string }) {
     else setLeaving(false);
   }
 
-  const actions = post && !leaving ? postActions(post) : [];
+  const menu = post && !leaving ? wallPostMenu(post, tr, Date.now(), handlers) : null;
+  const hasMenu = !!menu && (menu.options.length > 0 || !!menu.title);
   const unavailable = detail?.status === 'unavailable' || (!post && detail?.status === 'ready');
 
   let body;
@@ -243,6 +246,17 @@ function DetailScreen({ postId }: { postId: string }) {
         <div ref={cardRef}>
           <WallCard post={post} variant="detail" />
         </div>
+        {post.author && !post.isMine ? (
+          <div className="mt-3 px-1">
+            <Link
+              to={`/directory/${encodeURIComponent(post.author.id)}`}
+              className="flex min-h-11 w-full items-center justify-center rounded-full bg-white text-[15px] font-medium text-brand-700 shadow-[0_1px_2px_rgba(0,0,0,0.05)] active:bg-stone-50"
+            >
+              {tr('联系TA', 'Contact')}
+            </Link>
+            <p className="mt-1.5 text-center text-[12px] leading-4 text-stone-500">{tr('加好友后就可以私信', 'Add them as a friend to message them')}</p>
+          </div>
+        ) : null}
         <section aria-label={tr('评论', 'Comments')} className="mt-5">
           <h2 className="mb-2 px-2 text-[14px] font-medium text-stone-600">
             {tr('评论', 'Comments')} <span className="tabular-nums">{post.commentCount > 0 ? post.commentCount : ''}</span>
@@ -282,7 +296,7 @@ function DetailScreen({ postId }: { postId: string }) {
     );
   } else if (unavailable) {
     body = (
-      <WallMessage title={tr('这条表白不存在或已被隐藏', "This confession doesn't exist or has been hidden")} action={tr('返回', 'Go back')} onAction={goBack} />
+      <WallMessage title={tr('这条帖子不存在或已被隐藏', "This post doesn't exist or has been hidden")} action={tr('返回', 'Go back')} onAction={goBack} />
     );
   } else if (detail?.status === 'error') {
     body = <WallMessage title={tr('加载失败', "Couldn't load")} hint={detail.error} action={tr('重试', 'Retry')} onAction={() => void useWallStore.getState().loadDetail(postId, 'refresh')} />;
@@ -299,11 +313,11 @@ function DetailScreen({ postId }: { postId: string }) {
   return (
     <div className="min-h-[100dvh]" style={WALL_ROOT}>
       <WallTopBar
-        title={tr('表白', 'Confession')}
+        title={post ? tr(WALL_CATEGORY_LABELS[post.category].name.zh, WALL_CATEGORY_LABELS[post.category].name.en) : tr('帖子', 'Post')}
         backLabel={backLabel}
         onBack={goBack}
         trailing={
-          actions.length > 0 ? (
+          hasMenu ? (
             <BarButton label={tr('更多操作', 'More actions')} onClick={() => setSheet({ kind: 'post' })}>
               <MoreIcon />
             </BarButton>
@@ -329,9 +343,11 @@ function DetailScreen({ postId }: { postId: string }) {
                 className="flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-full bg-white px-4 text-left text-[15px] text-stone-500 shadow-[0_1px_2px_rgba(0,0,0,0.05)] active:bg-stone-50"
               >
                 <span className={`shrink-0 rounded-full px-2 py-0.5 text-[12px] ${signedNext ? 'bg-amber-500 font-medium text-white' : 'bg-black/[0.05] text-stone-600'}`}>
-                  {post?.isMine ? tr('楼主', 'OP') : signedNext ? tr('实名', 'Named') : tr('匿名', 'Anonymous')}
+                  {post?.isMine ? tr('楼主', 'OP') : signedNext ? tr('实名', 'Signed') : tr('匿名', 'Anonymous')}
                 </span>
-                <span className="truncate">{post?.isMine ? tr('以楼主身份回复', 'Reply as OP') : tr('说点什么…', 'Say something…')}</span>
+                <span className="truncate">
+                  {post?.isMine ? (post.anonymous ? tr('以楼主身份回复', 'Reply as OP') : tr('以楼主身份回复（实名）', 'Reply as OP (signed)')) : tr('说点什么…', 'Say something…')}
+                </span>
               </button>
             )}
           </div>
@@ -341,10 +357,10 @@ function DetailScreen({ postId }: { postId: string }) {
       <CommentBarHost headerHeight={WALL_BAR_HEIGHT} feature={WALL_COMMENT_FEATURE} />
       <MomentsLiveRegion />
 
-      {sheet?.kind === 'post' ? <ActionSheet options={actions} onClose={() => setSheet(null)} /> : null}
+      {sheet?.kind === 'post' && menu ? <ActionSheet title={menu.title} options={menu.options} onClose={() => setSheet(null)} /> : null}
       {sheet?.kind === 'deletePost' ? (
         <ActionSheet
-          title={tr('删除这条表白？删除后无法恢复。', "Delete this confession? This can't be undone.")}
+          title={tr('删除这条帖子？删除后无法恢复。', "Delete this post? This can't be undone.")}
           options={[{ label: tr('删除', 'Delete'), danger: true, onSelect: () => void deleteOwn() }]}
           onClose={() => setSheet(null)}
         />
@@ -378,7 +394,7 @@ function DetailScreen({ postId }: { postId: string }) {
 }
 
 /** /discover/wall/:id, a fresh screen per post so nothing of the last one lingers. */
-/** /discover/wall/:id，每条表白一个新的页面实例，上一条的内容不会残留。 */
+/** /discover/wall/:id，每条帖子一个新的页面实例，上一条的内容不会残留。 */
 export function WallDetailPage() {
   const { id = '' } = useParams();
   return <DetailScreen key={id} postId={id} />;

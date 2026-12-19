@@ -110,13 +110,13 @@ const WALL_COMMENT = {
 };
 
 describe('push-sw wall pushes', () => {
-  it('stays quiet while the confession it is about is open, which shows the comment itself', async () => {
+  it('stays quiet while the post it is about is open, which shows the comment itself', async () => {
     expect(await deliver(WALL_COMMENT, [{ at: '/discover/wall/wp_1' }])).toEqual([]);
     expect(await deliver(WALL_COMMENT, [{ at: '/discover/wall/wp_1/' }])).toEqual([]);
     expect(await deliver(WALL_COMMENT, [{ at: '/discover/wall/wp_1?comment=wc_0' }])).toEqual([]);
   });
 
-  it('still shows the notice on the wall, 我的表白, 消息, another confession, or in the background', async () => {
+  it('still shows the notice on the wall, 我的帖子, 消息, another post, or in the background', async () => {
     for (const at of ['/discover/wall', '/discover/wall/mine', '/discover/wall/notices', '/discover/wall/new', '/discover/wall/wp_2', '/discover']) {
       expect(await deliver(WALL_COMMENT, [{ at }])).toEqual([WALL_COMMENT.title]);
     }
@@ -124,7 +124,7 @@ describe('push-sw wall pushes', () => {
     expect(await deliver({ ...WALL_COMMENT, postId: null }, [{ at: '/discover/wall/wp_1' }])).toEqual([WALL_COMMENT.title]);
   });
 
-  it('alerts again under the post tag and opens the confession at the comment', async () => {
+  it('alerts again under the post tag and opens the post at the comment', async () => {
     expect(await only(WALL_COMMENT)).toMatchObject({ options: { tag: 'wall:wp_1', renotify: true, silent: false, data: { url: WALL_COMMENT.url, kind: 'wall' } } });
   });
 

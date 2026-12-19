@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { WxSpinner } from '../../../shared/ui/WxSpinner';
-import { AdminGroup } from './AdminCell';
+import { AdminGroup, Hairline } from './AdminCell';
 import { AdminIcon } from './icons';
 
 export interface RadioItem<T extends string> {
@@ -47,7 +47,7 @@ export function RadioList<T extends string>({
           const disabled = Boolean(item.disabledReason) || (busy !== null && busy !== item.value);
           return (
             <div key={item.value}>
-              {index > 0 ? <div aria-hidden className="ml-4 h-[0.5px] bg-wx-line" /> : null}
+              {index > 0 ? <Hairline className="ml-4" /> : null}
               <button
                 type="button"
                 role="radio"

@@ -21,24 +21,26 @@ export function wallNoticeLine(notice: WallNotice, tr: Translate): string {
   const actor = notice.actor ? voiceName(notice.actor, tr) : tr('有人', 'Someone');
   switch (notice.kind) {
     case 'like':
-      return tr('有人为你的表白心动了', 'Someone liked your confession');
+      return tr('有人为你的帖子心动了', 'Someone liked your post');
     case 'comment':
-      return tr(`${actor} 评论了你的表白`, `${actor} commented on your confession`);
+      return tr(`${actor} 评论了你的帖子`, `${actor} commented on your post`);
     case 'reply':
       return tr(`${actor} 回复了你`, `${actor} replied to you`);
     case 'approved':
-      return tr('你的表白已通过审核，已经上墙', 'Your confession was approved and is on the wall');
+      return tr('你的帖子已通过审核，已经上墙', 'Your post was approved and is on the wall');
     case 'rejected':
-      return tr('你的表白未通过审核', "Your confession wasn't approved");
+      return tr('你的帖子未通过审核', "Your post wasn't approved");
     case 'hidden':
+      // One urgent report is enough to hide, so the line never says how many people reported it.
+      // 一次紧急投诉就足以隐藏，因此这句话从不说有多少人投诉。
       if (notice.auto) {
         return notice.commentId
-          ? tr('你的评论因多人投诉已自动隐藏，等待管理员处理', 'Your comment was hidden automatically after several reports, waiting for a moderator')
-          : tr('你的表白因多人投诉已自动隐藏，等待管理员处理', 'Your confession was hidden automatically after several reports, waiting for a moderator');
+          ? tr('你的评论被投诉后已自动隐藏，等待管理员处理', 'Your comment was hidden automatically after being reported, waiting for a moderator')
+          : tr('你的帖子被投诉后已自动隐藏，等待管理员处理', 'Your post was hidden automatically after being reported, waiting for a moderator');
       }
-      return notice.commentId ? tr('你的评论被管理员隐藏了', 'A moderator hid your comment') : tr('你的表白被管理员隐藏了', 'A moderator hid your confession');
+      return notice.commentId ? tr('你的评论被管理员隐藏了', 'A moderator hid your comment') : tr('你的帖子被管理员隐藏了', 'A moderator hid your post');
     case 'restored':
-      return notice.commentId ? tr('你的评论已恢复', 'Your comment is back') : tr('你的表白已恢复', 'Your confession is back');
+      return notice.commentId ? tr('你的评论已恢复', 'Your comment is back') : tr('你的帖子已恢复', 'Your post is back');
     case 'muted': {
       if (notice.until === 'forever') return tr('你在表白墙被禁言，直到管理员解除', "You're muted on the wall until a moderator lifts it");
       if (notice.until) return tr(`你在表白墙被禁言，到 ${formatEventTime(notice.until)}`, `You're muted on the wall until ${formatEventTime(notice.until)}`);

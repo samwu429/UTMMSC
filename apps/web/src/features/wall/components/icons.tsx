@@ -35,8 +35,30 @@ export function PenIcon({ className = 'h-5 w-5' }: { className?: string }) {
   );
 }
 
-/** 我的表白: a folded note. */
-/** 「我的表白」：折角的便笺。 */
+/** 搜索: a magnifier. */
+/** 「搜索」：放大镜。 */
+export function SearchIcon({ className = 'h-6 w-6' }: { className?: string }) {
+  return (
+    <Stroke className={className}>
+      <circle cx="11" cy="11" r="6" />
+      <path d="m15.5 15.5 4 4" />
+    </Stroke>
+  );
+}
+
+/** 我的帖子: a person. */
+/** 「我的帖子」：一个人像。 */
+export function PersonIcon({ className = 'h-6 w-6' }: { className?: string }) {
+  return (
+    <Stroke className={className}>
+      <circle cx="12" cy="8.5" r="3.5" />
+      <path d="M5 19.5c.8-3.4 3.6-5.5 7-5.5s6.2 2.1 7 5.5" />
+    </Stroke>
+  );
+}
+
+/** A folded note (v1's 我的表白, kept for other screens). */
+/** 折角的便笺（v1 的「我的表白」，供其他页面使用）。 */
 export function NoteIcon({ className = 'h-6 w-6' }: { className?: string }) {
   return (
     <Stroke className={className}>
@@ -67,6 +89,16 @@ export function ShieldIcon({ className = 'h-4 w-4' }: { className?: string }) {
   return (
     <Stroke className={className}>
       <path d="M12 3.5 5 6v5.5c0 4.2 3 7.6 7 9 4-1.4 7-4.8 7-9V6l-7-2.5Z" />
+    </Stroke>
+  );
+}
+
+/** The × of the search field's clear button. */
+/** 搜索框清除按钮上的 ×。 */
+export function CloseIcon({ className = 'h-5 w-5' }: { className?: string }) {
+  return (
+    <Stroke className={className}>
+      <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />
     </Stroke>
   );
 }

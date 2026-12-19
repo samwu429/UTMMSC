@@ -4,12 +4,14 @@ import {
   WALL_MUTE_DAYS,
   WALL_REPORT_NOTE_MAX,
   WALL_REPORT_REASONS,
+  isUrgentWallReport,
   wallTextLength,
   type WallMuteDays,
   type WallReportReason,
   type WallTargetType,
 } from '@utmmsc/shared';
 import { tr as translate, useTr } from '../../../shared/i18n/locale';
+import { WALL_REPORT_REASON_LABELS, WALL_REPORT_SHEET_NOTE, WALL_RULES, WALL_RULES_INTRO, WALL_URGENT_REPORT_NOTE } from '../copy';
 import { useWallStore } from '../state/wallStore';
 import { SheetButton, WallSheet } from './WallSheet';
 
@@ -19,19 +21,11 @@ export function limitWallText(text: string, max: number): string {
   return wallTextLength(text) <= max ? text : Array.from(text).slice(0, max).join('');
 }
 
+export { WALL_RULES, WALL_RULES_INTRO };
+
 export function wallReportReasonLabel(reason: WallReportReason): string {
-  switch (reason) {
-    case 'harassment':
-      return translate('骚扰或人身攻击', 'Harassment or personal attacks');
-    case 'privacy':
-      return translate('泄露隐私', 'Exposes private information');
-    case 'sexual':
-      return translate('色情低俗', 'Sexual or vulgar');
-    case 'spam':
-      return translate('广告刷屏', 'Spam or flooding');
-    default:
-      return translate('其他', 'Something else');
-  }
+  const label = WALL_REPORT_REASON_LABELS[reason];
+  return translate(label.zh, label.en);
 }
 
 function CheckMark() {
@@ -72,9 +66,11 @@ export interface WallTarget {
 }
 
 /**
- * 投诉: one of the five reasons and an optional note. Three reports from different members hide the content until a
- * moderator looks, which the sheet says so the member knows what happens next.
- * 投诉：五个原因之一，加可选的补充说明。三位不同成员投诉后内容会被隐藏，等待管理员处理；面板写明这一点，让成员知道接下来会怎样。
+ * 投诉: one of the ten reasons, the urgent ones first with a note that they come down before a moderator looks, and
+ * an optional note. Reports for other reasons hide the content once WALL_AUTO_HIDE_REPORTS members made them; the
+ * footer says both rules (WALL_REPORT_SHEET_NOTE), so the member knows what happens next.
+ * 投诉：十个原因之一（紧急的在前，并注明会先撤下再由管理员处理），加可选的补充说明。其他原因的投诉满 WALL_AUTO_HIDE_REPORTS 位成员后
+ * 内容会被隐藏；底部说明写明这两条规则（WALL_REPORT_SHEET_NOTE），让成员知道接下来会怎样。
  */
 export function WallReportSheet({ target, onClose }: { target: WallTarget; onClose: () => void }) {
   const tr = useTr();
@@ -99,7 +95,7 @@ export function WallReportSheet({ target, onClose }: { target: WallTarget; onClo
       footer={<SheetButton label={tr('提交', 'Submit')} busy={busy} disabled={!reason} onClick={() => void submit()} />}
     >
       <p id={groupId} className="px-4 pb-2 pt-3 text-[13px] leading-5 text-stone-600">
-        {target.targetType === 'comment' ? tr('投诉这条评论的原因', 'Why are you reporting this comment?') : tr('投诉这条表白的原因', 'Why are you reporting this confession?')}
+        {target.targetType === 'comment' ? tr('投诉这条评论的原因', 'Why are you reporting this comment?') : tr('投诉这条帖子的原因', 'Why are you reporting this post?')}
       </p>
       <div role="radiogroup" aria-labelledby={groupId} className="mx-4 overflow-hidden rounded-xl bg-white">
         {WALL_REPORT_REASONS.map((value, index) => {
@@ -111,9 +107,12 @@ export function WallReportSheet({ target, onClose }: { target: WallTarget; onClo
               role="radio"
               aria-checked={checked}
               onClick={() => setReason(value)}
-              className={`flex min-h-14 w-full items-center justify-between px-4 text-left text-[16px] text-stone-900 active:bg-stone-50 ${index > 0 ? 'border-t-[0.5px] border-stone-200' : ''}`}
+              className={`flex min-h-14 w-full items-center justify-between gap-3 px-4 py-2 text-left text-[16px] text-stone-900 active:bg-stone-50 ${index > 0 ? 'border-t-[0.5px] border-stone-200' : ''}`}
             >
-              <span>{wallReportReasonLabel(value)}</span>
+              <span className="min-w-0">
+                <span className="block leading-6">{wallReportReasonLabel(value)}</span>
+                {isUrgentWallReport(value) ? <span className="block text-[12px] leading-4 text-stone-500">{tr(WALL_URGENT_REPORT_NOTE.zh, WALL_URGENT_REPORT_NOTE.en)}</span> : null}
+              </span>
               {checked ? <CheckMark /> : null}
             </button>
           );
@@ -121,7 +120,7 @@ export function WallReportSheet({ target, onClose }: { target: WallTarget; onClo
       </div>
       <NoteField id={noteId} value={note} max={WALL_REPORT_NOTE_MAX} placeholder={tr('补充说明（选填）', 'Add a note (optional)')} onChange={setNote} />
       <p className="px-5 pb-2 pt-3 text-[12px] leading-5 text-stone-500">
-        {tr('被 3 位同学投诉的内容会自动隐藏，等待管理员处理。投诉不会告诉对方是谁投诉的。', "Content reported by 3 members is hidden until a moderator looks. No one is told who reported it.")}
+        {tr(WALL_REPORT_SHEET_NOTE.zh, WALL_REPORT_SHEET_NOTE.en)}
       </p>
     </WallSheet>
   );
@@ -151,7 +150,7 @@ export function WallHideSheet({ target, onClose, onHidden }: { target: WallTarge
 
   return (
     <WallSheet
-      title={target.targetType === 'post' ? tr('隐藏这条表白', 'Hide this confession') : tr('隐藏这条评论', 'Hide this comment')}
+      title={target.targetType === 'post' ? tr('隐藏这条帖子', 'Hide this post') : tr('隐藏这条评论', 'Hide this comment')}
       onClose={onClose}
       footer={<SheetButton danger label={tr('隐藏', 'Hide')} busy={busy} disabled={false} onClick={() => void submit()} />}
     >
@@ -199,7 +198,7 @@ export function WallMuteSheet({ target, onClose }: { target: WallTarget; onClose
       footer={<SheetButton danger label={tr('禁言', 'Mute')} busy={busy} disabled={!trimmed} onClick={() => void submit()} />}
     >
       <p className="px-4 pb-2 pt-3 text-[13px] leading-5 text-stone-600">
-        {tr('禁言期间，作者不能在表白墙发表白、评论或心动。作者会收到通知和理由，但看不到是谁处理的。', "While muted, the author can't post, comment or like on the wall. They are told, with the reason, but not who did it.")}
+        {tr('禁言期间，作者不能在表白墙发帖、评论或心动。作者会收到通知和理由，但看不到是谁处理的。', "While muted, the author can't post, comment or like on the wall. They are told, with the reason, but not who did it.")}
       </p>
       <p id={groupId} className="sr-only">
         {tr('禁言时长', 'How long')}
@@ -226,43 +225,8 @@ export function WallMuteSheet({ target, onClose }: { target: WallTarget; onClose
   );
 }
 
-/** 表白墙公约, in Chinese as written and in English. */
-/** 表白墙公约，中文原文与英文。 */
-export const WALL_RULES: readonly { zh: string; en: string }[] = [
-  {
-    zh: '不留任何人的联系方式、照片或能认出具体是谁的隐私（学号、宿舍、课表等）。',
-    en: "Don't share anyone's contact details, photos, or anything that identifies them, such as a student number, residence or timetable.",
-  },
-  {
-    zh: '不骂人、不造谣、不开黄腔，不拿别人的外貌、性别、取向、家庭开玩笑。',
-    en: "No insults, rumours or crude jokes, and no jokes about someone's looks, gender, orientation or family.",
-  },
-  {
-    zh: '表白可以，纠缠不行：对方没回应就别反复发。',
-    en: "Confessing is fine; pestering isn't. If there's no reply, don't keep posting.",
-  },
-  {
-    zh: '被 3 位同学投诉的内容会自动隐藏，等待管理员处理。',
-    en: 'Anything reported by 3 members is hidden automatically until a moderator looks at it.',
-  },
-  {
-    zh: '匿名不等于无责任：遇到骚扰、威胁等严重情况，主席或系统管理员可以在填写理由并留下记录后查看作者，其他表白墙管理人员都能看到这条记录。',
-    en: 'Anonymous does not mean unaccountable: in serious cases such as harassment or threats, the president or the system administrator can see who wrote something, after writing down why. That is logged, and every other wall moderator can see the log.',
-  },
-];
-
-/**
- * The line above the rules. It says exactly what is anonymous: every confession, and each comment unless its writer
- * chooses 实名; rule 5 then says who may still see an author.
- * 公约上方的一句话。它准确说明哪些内容是匿名的：所有表白，以及没有选择「实名」的评论；第 5 条再说明谁仍然可以查看作者。
- */
-export const WALL_RULES_INTRO: { zh: string; en: string } = {
-  zh: '表白一律匿名，评论可以选择匿名或实名。为了让这里一直温柔、安全，请一起遵守：',
-  en: 'Confessions are always anonymous, and each comment can be anonymous or show your name. To keep this place kind and safe, please follow these together:',
-};
-
-/** The five rules, shown on the first visit and linked from the composer. */
-/** 五条公约，第一次进入时显示，写表白页面中也有链接。 */
+/** The seven rules (copy.ts), shown on the first visit and linked from the composer. */
+/** 七条公约（copy.ts），第一次进入时显示，发帖页中也有链接。 */
 export function WallRulesSheet({ onClose, confirmLabel }: { onClose: () => void; confirmLabel?: string }) {
   const tr = useTr();
   return (

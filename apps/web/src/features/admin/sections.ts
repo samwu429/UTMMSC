@@ -155,14 +155,14 @@ export function pendingItems(counts: AdminCounts): PendingItem[] {
       en: `${plural(reports, 'report', 'reports')} open`,
     });
   }
-  const confessions = counts.pendingWallPosts ?? 0;
-  if (confessions > 0) {
+  const wallPosts = counts.pendingWallPosts ?? 0;
+  if (wallPosts > 0) {
     items.push({
       key: 'pendingWallPosts',
-      count: confessions,
+      count: wallPosts,
       path: '/admin/wall',
-      zh: `${confessions} 条表白待审核`,
-      en: `${plural(confessions, 'confession', 'confessions')} waiting for review`,
+      zh: `${wallPosts} 条表白墙帖子待审核`,
+      en: `${plural(wallPosts, 'wall post', 'wall posts')} waiting for review`,
     });
   }
   const wallReports = counts.openWallReports ?? 0;
@@ -172,7 +172,7 @@ export function pendingItems(counts: AdminCounts): PendingItem[] {
       count: wallReports,
       path: '/admin/wall?tab=reports',
       zh: `${wallReports} 条表白墙投诉待处理`,
-      en: `${plural(wallReports, 'confession wall report', 'confession wall reports')} open`,
+      en: `${plural(wallReports, 'wall report', 'wall reports')} open`,
     });
   }
   return items;

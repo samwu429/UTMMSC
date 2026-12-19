@@ -2,7 +2,7 @@ import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PRESET_AVATARS, presetAvatarKey, type WallComment, type WallNotice, type WallPerson, type WallPost, type WallPostResponse, type WallViewer } from '@utmmsc/shared';
+import { PRESET_AVATARS, WALL_AUTO_HIDE_REPORTS, presetAvatarKey, type WallComment, type WallNotice, type WallPerson, type WallPost, type WallPostResponse, type WallViewer } from '@utmmsc/shared';
 import { createUpdateHolds } from '../../../app/pwa';
 import { useLocaleStore } from '../../../shared/i18n/locale';
 import type { LocalWallComment, WallCommentView } from '../model';
@@ -11,6 +11,9 @@ import { createWallStore, type WallStoreApi, type WallStoreDeps } from '../state
 import { WallCard } from './WallCard';
 import { WallCommentRow } from './WallCommentRow';
 import { WallNoticeRow } from './WallNoticeRow';
+import { WALL_PHOTO_RULES, WALL_REPORT_SHEET_NOTE } from '../copy';
+import { WALL_THEME_COLORS } from '../theme';
+import { WallTopBar } from './WallChrome';
 import { WALL_RULES, WALL_RULES_INTRO } from './WallSheets';
 
 /**
@@ -26,15 +29,37 @@ import { WALL_RULES, WALL_RULES_INTRO } from './WallSheets';
 const ME: WallPerson = { id: 'mem_viewer', displayName: '林真名', avatarKey: presetAvatarKey(PRESET_AVATARS[1]!.id), role: 'president', title: '主席' };
 const OTHER: WallPerson = { id: 'mem_other', displayName: '王实名', avatarKey: presetAvatarKey(PRESET_AVATARS[0]!.id), role: 'student', title: null };
 
-const VIEWER: WallViewer = { mutedUntil: null, muteReason: null, canModerate: false, canReveal: false, canAudit: false, canManage: false, reviewMode: 'off', postsLeft: 5 };
+const VIEWER: WallViewer = {
+  mutedUntil: null,
+  muteReason: null,
+  canModerate: false,
+  canReveal: false,
+  canAudit: false,
+  canManage: false,
+  reviewMode: 'off',
+  postsLeft: 5,
+  imagesReviewed: false,
+  mediaToken: 'tok_media',
+};
 
 function post(extra: Partial<WallPost> = {}): WallPost {
   return {
     id: 'wp_1',
+    category: 'crush',
+    kind: 'confess',
+    anonymous: true,
+    author: null,
+    title: null,
     body: '图书馆三楼靠窗的你，每天都在看同一本书。',
     to: '图书馆三楼的你',
+    details: {},
+    media: [],
     theme: 'sage',
     createdAt: '2026-12-01T10:00:00.000Z',
+    bumpedAt: null,
+    state: 'open',
+    resolvedAt: null,
+    expiresAt: null,
     pinned: false,
     likeCount: 3,
     likedByMe: false,
@@ -43,7 +68,10 @@ function post(extra: Partial<WallPost> = {}): WallPost {
     canDelete: false,
     canReport: true,
     canInteract: true,
+    canLike: true,
     canModerate: false,
+    canResolve: false,
+    canBump: false,
     ...extra,
   };
 }
@@ -200,11 +228,13 @@ describe('wall voices on screen', () => {
   it('says a hide that reports did by themselves was automatic, never a moderator’s, in both languages', () => {
     const hidden = { at: '2026-12-01T13:00:00.000Z', reason: null, auto: true };
     const html = row(server(comment({ isMine: true, hidden })));
-    expect(html).toContain('因多人投诉已自动隐藏，等待管理员处理');
+    expect(html).toContain('被投诉后已自动隐藏，等待管理员处理');
+    expect(html).not.toContain('多人');
     expect(html).not.toContain('被管理员隐藏');
     inEnglish();
     const english = row(server(comment({ isMine: true, hidden })));
-    expect(english).toContain('Hidden automatically after several reports, waiting for a moderator');
+    expect(english).toContain('Hidden automatically after being reported, waiting for a moderator');
+    expect(english).not.toContain('several');
     expect(english).not.toContain('A moderator hid');
   });
 
@@ -303,6 +333,40 @@ describe('wall voices on screen', () => {
     }
   });
 
+  it('draws a signed listing with its author, title, facts and stamp, and no 心动', () => {
+    const listing = post({
+      category: 'market',
+      kind: 'sell',
+      anonymous: false,
+      author: OTHER,
+      title: '九成新台灯',
+      to: null,
+      details: { price: 40, area: 'utm' },
+      theme: 'sand',
+      state: 'resolved',
+      resolvedAt: '2026-12-02T10:00:00.000Z',
+      canLike: false,
+    });
+    const html = render(createElement(WallCard, { post: listing, variant: 'feed' }));
+    expect(html).toContain('二手 · 出');
+    expect(html).toContain(OTHER.displayName);
+    expect(html).toContain(`/directory/${OTHER.id}`);
+    expect(html).toContain('九成新台灯');
+    expect(html).toContain('$40 · 校内');
+    expect(html).toContain('已出');
+    expect(html).not.toContain('aria-pressed');
+    expect(html).not.toContain('楼主');
+  });
+
+  it('marks the signed author of a signed post as 楼主 in the comments, and only them', () => {
+    const op = row(server(comment({ voice: { kind: 'signed', person: OTHER, op: true } })));
+    expect(op).toContain(OTHER.displayName);
+    expect(op).toContain('楼主');
+    const other = row(server(comment({ voice: { kind: 'signed', person: OTHER } })));
+    expect(other).toContain(OTHER.displayName);
+    expect(other).not.toContain('楼主');
+  });
+
   it('draws notices with no avatar image for anonymous actors and no actor for 心动', () => {
     const base: WallNotice = {
       id: 'wn_1',
@@ -322,11 +386,11 @@ describe('wall voices on screen', () => {
 
     const liked = render(createElement(WallNoticeRow, { notice: { ...base, id: 'wn_2', kind: 'like', commentId: null, actor: null, text: null } }));
     expectAnonymous(liked);
-    expect(liked).toContain('有人为你的表白心动了');
+    expect(liked).toContain('有人为你的帖子心动了');
 
     const moderated = render(createElement(WallNoticeRow, { notice: { ...base, id: 'wn_3', kind: 'hidden', commentId: null, actor: null, text: '多人投诉' } }));
     expectAnonymous(moderated);
-    expect(moderated).toContain('你的表白被管理员隐藏了');
+    expect(moderated).toContain('你的帖子被管理员隐藏了');
     expect(moderated).toContain('理由：多人投诉');
   });
 
@@ -344,32 +408,90 @@ describe('wall voices on screen', () => {
       auto: true,
     };
     const html = render(createElement(WallNoticeRow, { notice }));
-    expect(html).toContain('你的表白因多人投诉已自动隐藏，等待管理员处理');
+    expect(html).toContain('你的帖子被投诉后已自动隐藏，等待管理员处理');
     expect(html).not.toContain('被管理员隐藏');
     expect(html).not.toContain('理由');
-    expect(render(createElement(WallNoticeRow, { notice: { ...notice, commentId: 'wc_1' } }))).toContain('你的评论因多人投诉已自动隐藏，等待管理员处理');
+    expect(render(createElement(WallNoticeRow, { notice: { ...notice, commentId: 'wc_1' } }))).toContain('你的评论被投诉后已自动隐藏，等待管理员处理');
     inEnglish();
     const english = render(createElement(WallNoticeRow, { notice }));
-    expect(english).toContain('Your confession was hidden automatically after several reports, waiting for a moderator');
+    expect(english).toContain('Your post was hidden automatically after being reported, waiting for a moderator');
     expect(english).not.toContain('A moderator hid');
   });
 
-  it('shows an automatically hidden post in 我的表白 as such, and a moderator’s reason otherwise', () => {
+  it('shows an automatically hidden post in 我的帖子 as such, and a moderator’s reason otherwise', () => {
     const auto = render(createElement(WallCard, { post: post({ isMine: true, status: 'hidden', moderation: { at: '2026-12-01T13:00:00.000Z', reason: null, auto: true } }), variant: 'mine' }));
     expect(auto).toContain('已隐藏');
-    expect(auto).toContain('因多人投诉已自动隐藏，等待管理员处理');
+    expect(auto).toContain('被投诉后已自动隐藏，等待管理员处理');
+    expect(auto).not.toContain('多人');
     const byHand = render(createElement(WallCard, { post: post({ isMine: true, status: 'hidden', moderation: { at: '2026-12-01T13:00:00.000Z', reason: '涉及他人隐私' } }), variant: 'mine' }));
     expect(byHand).toContain('涉及他人隐私');
     expect(byHand).not.toContain('自动隐藏');
+  });
+
+  it('draws a signed author on a card in the card’s own colours, never the link blue', () => {
+    const listing = post({ category: 'events', kind: 'event', anonymous: false, author: ME, isMine: true, to: null, title: '冬至包饺子', theme: 'ink' });
+    const html = render(createElement(WallCard, { post: listing, variant: 'feed' }));
+    expect(html).toContain(ME.displayName);
+    expect(html).not.toContain('text-wx-link');
+    expect(html).not.toContain('bg-stone-100');
+    expect(html).toContain(`color:${WALL_THEME_COLORS.ink.text}`);
+    // The comment list keeps the link blue.
+    // 评论列表仍使用链接蓝。
+    expect(row(server(comment({ voice: { kind: 'signed', person: OTHER } })))).toContain('text-wx-link');
+  });
+
+  it('marks search words in the 致 line and the details line too, in the card’s mark colour', () => {
+    const mark = (text: string) => createElement('mark', null, text);
+    const listing = post({ category: 'buddy', kind: 'meal', anonymous: false, author: OTHER, to: null, title: '火锅', details: { date: '2026-12-19', time: '18:30', spots: 1 } });
+    const html = render(createElement(WallCard, { post: listing, variant: 'feed', highlight: mark }));
+    expect(html).toMatch(/<mark>[^<]*18:30[^<]*<\/mark>/);
+    const confession = render(createElement(WallCard, { post: post(), variant: 'feed', highlight: mark }));
+    expect(confession).toContain('<mark>图书馆三楼的你</mark>');
+    expect(confession).toContain('--wall-mark:');
+  });
+
+  it('leaves a full 搭子 post’s spots out of its details line', () => {
+    const full = post({ category: 'buddy', kind: 'meal', anonymous: false, author: OTHER, to: null, title: '火锅', details: { date: '2026-12-19', time: '18:30', spots: 1 }, state: 'resolved', resolvedAt: '2026-12-02T10:00:00.000Z' });
+    const html = render(createElement(WallCard, { post: full, variant: 'feed' }));
+    expect(html).not.toContain('还差');
+    expect(render(createElement(WallCard, { post: { ...full, state: 'open', resolvedAt: null }, variant: 'feed' }))).toContain('还差 1 人');
+  });
+
+  it('never says 擦亮于 under a resolved stamp', () => {
+    const sold = post({ category: 'market', kind: 'sell', anonymous: false, author: OTHER, to: null, title: '台灯', details: { price: 40 }, bumpedAt: '2026-12-03T10:00:00.000Z', state: 'resolved', resolvedAt: '2026-12-04T10:00:00.000Z' });
+    expect(render(createElement(WallCard, { post: sold, variant: 'feed' }))).not.toContain('擦亮于');
+    expect(render(createElement(WallCard, { post: { ...sold, state: 'open', resolvedAt: null }, variant: 'feed' }))).toContain('擦亮于');
+  });
+
+  it('keeps the bar’s back label and title in separate columns, so neither draws over the other', () => {
+    inEnglish();
+    const html = render(createElement(WallTopBar, { title: 'Crushes & shout-outs', backLabel: 'Notifications', onBack: () => undefined }));
+    expect(html).toContain('grid-cols-[minmax(max-content,1fr)_minmax(0,auto)_minmax(max-content,1fr)]');
+    expect(html).not.toContain('absolute inset-y-0 left-24');
+    expect(html).toContain('max-w-[8.5rem] truncate');
+    expect(html).toContain('aria-label="Back to Notifications"');
+  });
+
+  it('tells a reporter both rules: urgent reasons come down at once, others after enough reports', () => {
+    expect(WALL_REPORT_SHEET_NOTE.zh).toContain('紧急');
+    expect(WALL_REPORT_SHEET_NOTE.zh).toContain(`满 ${WALL_AUTO_HIDE_REPORTS} 位`);
+    expect(WALL_REPORT_SHEET_NOTE.en).toMatch(/urgent/i);
+    expect(WALL_REPORT_SHEET_NOTE.en).toContain(`${WALL_AUTO_HIDE_REPORTS} members`);
+  });
+
+  it('says anonymous posts with photos are always reviewed', () => {
+    expect(WALL_PHOTO_RULES.zh).toContain('匿名帖带图片都会先审核');
+    expect(WALL_PHOTO_RULES.en).toContain('Anonymous posts with photos are always reviewed first');
   });
 
   it('opens the rules without claiming every word here is anonymous', () => {
     expect(WALL_RULES_INTRO.zh).not.toContain('每一句话都是匿名');
     expect(WALL_RULES_INTRO.zh).toContain('实名');
     expect(WALL_RULES_INTRO.en).not.toMatch(/everything here is anonymous/i);
-    expect(WALL_RULES_INTRO.en).toMatch(/show your name/);
-    // Rule 5 still says who may see an author.
-    // 第 5 条仍说明谁可以查看作者。
-    expect(WALL_RULES[4]?.zh).toContain('查看作者');
+    expect(WALL_RULES_INTRO.en).toMatch(/signed/);
+    // The last rule still says who may see an author.
+    // 最后一条仍说明谁可以查看作者。
+    expect(WALL_RULES).toHaveLength(7);
+    expect(WALL_RULES[6]?.zh).toContain('查看作者');
   });
 });

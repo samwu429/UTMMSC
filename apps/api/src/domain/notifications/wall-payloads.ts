@@ -9,11 +9,11 @@ import type { PushPayload } from '@utmmsc/shared';
 export const WALL_PUSH_COPY = {
   title: '表白墙',
   someone: '有人',
-  commented: '评论了你的表白',
+  commented: '评论了你的帖子',
   replied: '回复了你',
-  approved: '你的表白已通过审核，已经上墙',
-  rejected: '你的表白未通过审核',
-  hiddenPost: '你的表白有新动态',
+  approved: '你的帖子已通过审核，已经上墙',
+  rejected: '你的帖子未通过审核',
+  hiddenPost: '你的帖子有新动态',
   hiddenReply: '表白墙有新动态',
 } as const;
 
@@ -39,8 +39,8 @@ export function wallTag(postId: string): string {
   return `wall:${postId}`;
 }
 
-/** The detail page of a confession; with a comment id the page scrolls to it. */
-/** 表白详情页；带上评论 id 时页面会滚动到那条评论。 */
+/** The detail page of a post; with a comment id the page scrolls to it. */
+/** 帖子详情页；带上评论 id 时页面会滚动到那条评论。 */
 export function wallPostUrl(baseUrl: string, postId: string, commentId?: string | null): string {
   const url = `${withSlash(baseUrl)}discover/wall/${encodeURIComponent(postId)}`;
   return commentId ? `${url}?comment=${encodeURIComponent(commentId)}` : url;
@@ -63,8 +63,8 @@ export interface WallCommentPushInput {
 }
 
 /**
- * 有人评论了你的表白：text, or 张三回复了你：text for a signed comment, under 表白墙. Opens the post at the comment.
- * 以「表白墙」为标题，正文为「有人评论了你的表白：内容」，实名评论为「张三回复了你：内容」。点开后打开帖子并定位到这条评论。
+ * 有人评论了你的帖子：text, or 张三回复了你：text for a signed comment, under 表白墙. Opens the post at the comment.
+ * 以「表白墙」为标题，正文为「有人评论了你的帖子：内容」，实名评论为「张三回复了你：内容」。点开后打开帖子并定位到这条评论。
  */
 export function wallCommentPushPayload(input: WallCommentPushInput): PushPayload {
   const base = { tag: wallTag(input.postId), url: wallPostUrl(input.baseUrl, input.postId, input.commentId), kind: 'wall' as const, postId: input.postId };
@@ -87,8 +87,8 @@ export interface WallDecisionPushInput {
   baseUrl: string;
 }
 
-/** Tells the author a moderator decided on their pending confession, without saying which moderator. */
-/** 告诉作者其待审核的表白已有结果，不透露是哪位管理员处理的。 */
+/** Tells the author a moderator decided on their pending post, without saying which moderator. */
+/** 告诉作者其待审核的帖子已有结果，不透露是哪位管理员处理的。 */
 export function wallDecisionPushPayload(input: WallDecisionPushInput): PushPayload {
   const base = { tag: wallTag(input.postId), url: wallPostUrl(input.baseUrl, input.postId), kind: 'wall' as const, postId: input.postId };
   if (!input.preview) return { ...base, title: WALL_PUSH_COPY.title, body: WALL_PUSH_COPY.hiddenPost };

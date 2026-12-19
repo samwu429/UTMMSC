@@ -15,6 +15,7 @@ import { momentRoutes } from './routes/moments';
 import { notificationRoutes } from './routes/notifications';
 import { stickerRoutes } from './routes/stickers';
 import { wallRoutes } from './routes/wall';
+import { serveWallMedia } from './routes/wall/media';
 import { serveMemberMedia } from './routes/members/media';
 
 /** Composes all route groups under one Hono app with shared CORS and error handling. */
@@ -39,6 +40,9 @@ export function createApp() {
   app.route('/home', homeRoutes);
   app.route('/miniapps', miniappRoutes);
   app.route('/moments', momentRoutes);
+  // Registered before the session-protected wall routes so image tags can use the member's wall media token.
+  // 注册在需要登录的表白墙接口之前，图片标签因此可以使用成员的表白墙媒体令牌。
+  app.get('/wall/media/:name', serveWallMedia);
   app.route('/wall', wallRoutes);
   app.route('/notifications', notificationRoutes);
   app.route('/admin', adminRoutes);

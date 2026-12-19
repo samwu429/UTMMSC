@@ -134,9 +134,20 @@ describe('findWallContacts', () => {
     expect(findWallContacts('find me @someone_here')).toEqual(['social']);
   });
 
+  it('finds WeChat IDs written the everyday ways', () => {
+    expect(findWallContacts('我的微信是 lin_zx2026')).toEqual(['wechat']);
+    expect(findWallContacts('微信号是lin_zx2026')).toEqual(['wechat']);
+    expect(findWallContacts('微信号为 lin_zx2026')).toEqual(['wechat']);
+    expect(findWallContacts('vx lin_zx2026')).toEqual(['wechat']);
+    expect(findWallContacts('加我wx lin_zx2026')).toEqual(['wechat']);
+    expect(findWallContacts('wechat is lin_zx2026')).toEqual(['wechat']);
+    expect(findWallContacts('wechat id is lin_zx2026')).toEqual(['wechat']);
+  });
+
   it('does not flag everyday words that look like keywords', () => {
     expect(findWallContacts('the deadline tomorrow, inside the line up, snap decision')).toEqual([]);
     expect(findWallContacts('wechat groups are noisy')).toEqual([]);
+    expect(findWallContacts('devxample tools and awx mentions')).toEqual([]);
     expect(findWallContacts('一起去 @图书馆 吧')).toEqual([]);
   });
 });

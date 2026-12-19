@@ -4,6 +4,7 @@ import { useTr } from '../../../shared/i18n/locale';
 import { WxSpinner } from '../../../shared/ui/WxSpinner';
 import { commentBarKeepProps } from '../../moments/comment/useCommentBar';
 import { formatPostTime } from '../../profile/format';
+import { WALL_AUTO_HIDDEN_NOTE } from '../copy';
 import type { LocalWallComment, WallCommentView } from '../model';
 import { useWallStore } from '../state/wallStore';
 import { MoreIcon } from './icons';
@@ -62,7 +63,7 @@ function HiddenMark({ hidden, mine }: { hidden: WallModeration; mine: boolean })
   const tr = useTr();
   const reason = hidden.reason?.trim() || null;
   const cause = hidden.auto
-    ? tr('因多人投诉已自动隐藏，等待管理员处理', 'Hidden automatically after several reports, waiting for a moderator')
+    ? tr(WALL_AUTO_HIDDEN_NOTE.zh, WALL_AUTO_HIDDEN_NOTE.en)
     : reason
       ? tr(`理由：${reason}`, `Reason: ${reason}`)
       : null;
@@ -129,12 +130,12 @@ function LocalStatus({ local }: { local: LocalWallComment }) {
 }
 
 /**
- * One comment under a confession, oldest first. An anonymous comment shows only its alias circle and name (楼主
+ * One comment under a post, oldest first. An anonymous comment shows only its alias circle and name (楼主
  * for the author); a signed one shows the person and links to their profile. A comment of this device that the
  * server has not confirmed shows the voice it was sent with: the viewer's alias or 楼主 when anonymous, never the
  * viewer's name or avatar. Tapping the text replies; ··· opens the menu. A hidden comment, which only its author and
  * moderators receive, is dimmed with its 已隐藏 mark and cannot be replied to.
- * 表白下的一条评论，最早的在前。匿名评论只显示称呼的圆圈和名字（作者显示「楼主」）；实名评论显示本人，并链接到资料页。本设备尚未被
+ * 帖子下的一条评论，最早的在前。匿名评论只显示称呼的圆圈和名字（作者显示「楼主」）；实名评论显示本人，并链接到资料页。本设备尚未被
  * 服务器确认的评论显示发送时的身份：匿名时为查看者的称呼或「楼主」，绝不显示查看者的名字或头像。轻触文字即可回复；「···」打开菜单。
  * 被隐藏的评论（只有作者和管理员会收到）以淡色显示并带有「已隐藏」标记，不能回复。
  */

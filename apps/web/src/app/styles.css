@@ -33,6 +33,19 @@ summary {
   outline-offset: 2px;
 }
 
+/* The wall's 发帖 button: 16px from the edge on a phone, lined up with the card column below 920px, and in the margin beside the column on a wider screen, where it then never covers a card's edge. */
+/* 表白墙的「发帖」按钮：手机上距离边缘 16px，920px 以下与卡片列对齐；更宽的屏幕上放在卡片列旁边的空白处，因此不会盖住卡片边缘。 */
+.wall-fab {
+  right: max(calc(16px + var(--safe-right)), calc((100% - 640px) / 2 + 16px));
+}
+
+@media (min-width: 920px) {
+  .wall-fab {
+    right: auto;
+    left: calc(50% + 336px);
+  }
+}
+
 /* Backs the system status bar with the colour of the header under it (--status-bg, set by useStatusBarColor). It has no height where there is no top inset. */
 /* 用其下方标题栏的颜色（--status-bg，由 useStatusBarColor 设置）衬在系统状态栏后面。没有顶部安全区时高度为 0。 */
 .status-bar-scrim {

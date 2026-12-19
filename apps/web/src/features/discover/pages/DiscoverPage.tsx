@@ -104,13 +104,13 @@ export function DiscoverPage() {
         />
         <Row
           to="/discover/wall"
-          title={tr('表白墙', 'Confession wall')}
+          title={tr('表白墙', 'Campus wall')}
           trailing={wallUnread > 0 ? <UnreadDot count={wallUnread} className="mr-1" /> : undefined}
           spoken={wallUnread > 0 ? tr(`，${wallUnread} 条新消息`, `, ${wallUnread} new`) : undefined}
           icon={
             <Glyph>
-              {/* A folded note with a small heart. */}
-              {/* 折角的便笺，中间一颗小小的心。 */}
+              {/* A folded note with a small heart: the wall carries much more than confessions now, but it keeps its name. */}
+              {/* 折角的便笺，中间一颗小小的心：表白墙现在承载的远不止表白，但名字不变。 */}
               <path d="M5.5 4h9.5l3.5 3.5V20h-13V4Z" />
               <path d="M15 4v3.5h3.5" />
               <path d="M12 16.5s-3.2-1.9-3.2-4a1.7 1.7 0 0 1 3.2-.8 1.7 1.7 0 0 1 3.2.8c0 2.1-3.2 4-3.2 4Z" />

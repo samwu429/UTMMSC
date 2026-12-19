@@ -4,12 +4,12 @@
  * replaces the notice of a withdrawn message under the same tag, without sound. Kind moment is a comment, a
  * reply or a moderator's removal in 好友动态, and moment_recall quietly replaces the notice of a deleted comment.
  * Kinds class and assignment are timetable reminders. Kind wall is 表白墙: a comment or a reply on the member's post or
- * comment, or a moderator's decision on their confession. icon, such as a channel's icon, is used only when it is an
+ * comment, or a moderator's decision on their post. icon, such as a channel's icon, is used only when it is an
  * https address; otherwise the notice shows the app icon.
  * 推送处理，通过 importScripts 加载到生成的 Service Worker 中（见 vite.config.ts）。
  * 服务器发送 JSON 格式的 PushPayload：{ title, body, tag, url, kind, roomId?, eventId?, postId?, icon? }。recall 类型以相同 tag
  * 替换已撤回消息的通知，且不发出声音。moment 类型是好友动态中的评论、回复或管理员移除；moment_recall 安静地替换已删除评论的通知。
- * class 和 assignment 类型是课表提醒。wall 类型是表白墙：成员的帖子或评论收到了评论或回复，或管理员对其表白作出了处理。
+ * class 和 assignment 类型是课表提醒。wall 类型是表白墙：成员的帖子或评论收到了评论或回复，或管理员对其帖子作出了处理。
  * icon（例如频道图标）只有是 https 地址时才使用，否则通知显示应用图标。
  */
 (function () {
@@ -30,8 +30,8 @@
   var WALL_PATH = SCOPE_PATH + 'discover/wall/';
   var WHERE_WAIT_MS = 500;
   // A newer notice under the same tag alerts again for these kinds: the next message in a chat, the next comment on
-  // a post or a confession, the next class, a deadline coming closer. The others only replace the notice in place.
-  // 这些类型在相同 tag 下的新通知会再次提醒：同一聊天的下一条消息、同一动态或表白的下一条评论、下一节课、越来越近的截止时间。
+  // a moment or a wall post, the next class, a deadline coming closer. The others only replace the notice in place.
+  // 这些类型在相同 tag 下的新通知会再次提醒：同一聊天的下一条消息、同一动态或表白墙帖子的下一条评论、下一节课、越来越近的截止时间。
   // 其他类型只原地替换通知。
   var RENOTIFY_KINDS = ['message', 'moment', 'class', 'assignment', 'wall'];
   var ICON_MAX_LENGTH = 2048;
@@ -140,9 +140,9 @@
   }
 
   /**
-   * The detail page of the confession `postId`, which shows a new comment itself. The wall, 我的表白 and 消息 do not
+   * The detail page of the wall post `postId`, which shows a new comment itself. The wall, 我的帖子 and 消息 do not
    * show it in place, so a push there is still shown.
-   * 表白 `postId` 的详情页，它会自己显示新的评论。表白墙首页、「我的表白」和「消息」不会原地显示，因此在那里仍显示推送。
+   * 帖子 `postId` 的详情页，它会自己显示新的评论。表白墙首页、「我的帖子」和「消息」不会原地显示，因此在那里仍显示推送。
    */
   function onWallPost(postId) {
     return function (raw) {
@@ -198,9 +198,9 @@
 
   /**
    * A chat push is left out while its room is on screen; a moments push while the 好友动态 home feed is, since
-   * only that page shows the new activity itself; a wall push while its confession is open.
+   * only that page shows the new activity itself; a wall push while its post is open.
    * 正在查看对应房间时不显示聊天推送；正在查看好友动态首页时不显示动态推送，因为只有这个页面会自己显示新的互动；
-   * 正在查看对应表白时不显示表白墙推送。
+   * 正在查看对应帖子时不显示表白墙推送。
    */
   function viewingTarget(windows, payload) {
     if (isChat(payload)) {
@@ -298,8 +298,8 @@
 
   /**
    * Tells the open windows that a wall push arrived, whether or not a notice was shown, so the 表白墙 badge, the
-   * 发现 tab and an open confession catch up at once.
-   * 告诉已打开的窗口收到了表白墙推送（无论是否显示了通知），表白墙角标、「发现」标签和已打开的表白因此能立即更新。
+   * 发现 tab and an open post catch up at once.
+   * 告诉已打开的窗口收到了表白墙推送（无论是否显示了通知），表白墙角标、「发现」标签和已打开的帖子因此能立即更新。
    */
   function announceWall(payload) {
     if (!isWall(payload)) return undefined;

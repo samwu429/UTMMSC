@@ -154,7 +154,7 @@ function DeviceHelp() {
           channelWarning({ zh: '消息', en: 'Message' }, channels?.messages ?? null, tr),
           channelWarning({ zh: '活动', en: 'Event' }, channels?.events ?? null, tr),
           channelWarning({ zh: '好友动态', en: 'Friend update' }, channels?.moments ?? null, tr),
-          channelWarning({ zh: '表白墙', en: 'Confession wall' }, channels?.wall ?? null, tr),
+          channelWarning({ zh: '表白墙', en: 'Campus wall' }, channels?.wall ?? null, tr),
           channelWarning({ zh: '课表提醒', en: 'Timetable reminder' }, channels?.timetable ?? null, tr),
         ].filter((warning): warning is string => warning !== null)
       : [];
@@ -164,7 +164,7 @@ function DeviceHelp() {
       {message ? <p className="text-[15px] leading-relaxed text-stone-700">{message}</p> : null}
       {device === 'on' ? (
         <p className="text-[15px] leading-relaxed text-stone-700">
-          {tr('这台设备会收到新消息、活动、好友动态互动、表白墙和课表提醒的通知。', 'This device gets new messages, event notices, friend update activity, confession wall activity and timetable reminders.')}
+          {tr('这台设备会收到新消息、活动、好友动态互动、表白墙和课表提醒的通知。', 'This device gets new messages, event notices, friend update activity, campus wall activity and timetable reminders.')}
         </p>
       ) : null}
       {channelWarnings.map((warning) => (
@@ -174,7 +174,7 @@ function DeviceHelp() {
       ))}
       {canEnable && device === 'off' && !message ? (
         <p className="text-[15px] leading-relaxed text-stone-700">
-          {tr('开启后，有新消息、活动、好友动态互动、表白墙和课表提醒时这台设备会收到通知。', 'Turn them on to get new messages, event notices, friend update activity, confession wall activity and timetable reminders on this device.')}
+          {tr('开启后，有新消息、活动、好友动态互动、表白墙和课表提醒时这台设备会收到通知。', 'Turn them on to get new messages, event notices, friend update activity, campus wall activity and timetable reminders on this device.')}
         </p>
       ) : null}
       {error ? <Notice tone="error">{error}</Notice> : null}
@@ -326,8 +326,8 @@ export function NotificationsScreen({ onBack }: { onBack: () => void }) {
             onChange={(next) => void change('moments', next)}
           />
           <ToggleRow
-            label={tr('表白墙', 'Confession wall')}
-            hint={tr('有人评论、回复你，或你的表白审核有结果时通知；心动不会通知', 'When someone comments on or replies to you, or your confession is reviewed. Likes never notify')}
+            label={tr('表白墙', 'Campus wall')}
+            hint={tr('有人评论、回复你，或你的帖子审核有结果时通知；心动不会通知', 'When someone comments on or replies to you, or your post is reviewed. Likes never notify')}
             checked={prefs?.wall ?? true}
             disabled={loading}
             onChange={(next) => void change('wall', next)}

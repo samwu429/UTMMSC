@@ -1,9 +1,14 @@
 import {
+  isWallCategory,
   WALL_ADMIN_PAGE,
   WALL_DAILY_REVEALS,
   WALL_PIN_MAX,
+  wallExpiresAt,
   type Role,
   type WallActionKind,
+  type WallCategory,
+  type WallHoldReason,
+  type WallKind,
   type WallPostStatus,
   type WallQueueTab,
   type WallReportReason,
@@ -12,24 +17,29 @@ import {
 } from '@utmmsc/shared';
 import { randomId } from '../../domain/crypto/encoding';
 import type { WallCursor } from '../../domain/wall/cursor';
-import type {
-  WallActionRecord,
-  WallCommentRecord,
-  WallDecisionFacts,
-  WallMuteRecord,
-  WallPersonRecord,
-  WallPostRecord,
-  WallReportRecord,
+import type { WallMovePlan } from '../../domain/wall/moderation';
+import {
+  wallMoveMeta,
+  type WallActionRecord,
+  type WallCommentRecord,
+  type WallDecisionFacts,
+  type WallMuteRecord,
+  type WallPersonRecord,
+  type WallQueueRecord,
+  type WallReportRecord,
 } from '../../domain/wall/shape';
 import {
+  readStoredWallDetails,
   toWallCommentRecord,
   toWallPostRecord,
   WALL_COMMENT_COLUMNS,
   WALL_COMMENT_JOINS,
+  WALL_HIDDEN_TARGETS,
   WALL_PENDING_WHERE,
   WALL_POST_COLUMNS,
-  wallHiddenTargetsSql,
-  wallReportedTargetsSql,
+  WALL_REPORTED_TARGETS,
+  wallPostAuthorShownSql,
+  wallPostExcerptSql,
   WallSqlParams,
   type WallCommentRow,
   type WallPostRow,
@@ -38,29 +48,42 @@ import {
 /**
  * Moderation of 表白墙. Each write is one batch led by its wall_actions row, inserted with INSERT ... SELECT ... WHERE
  * <the state the change needs>; every other statement runs only WHERE EXISTS that row, so a repeated or racing request
- * changes nothing twice and the log has exactly one row per change. Rows record the target, an excerpt and the
- * officer, never the author. author_id is read only inside SQL to address a notice or a mute, and by the reveal.
+ * changes nothing twice and the log has exactly one row per change. Rows record the target, an excerpt, the officer
+ * and, for a move, where the post went; never the author. author_id is read only inside SQL to address a notice or a
+ * mute, and by the reveal.
  * 表白墙的管理。每次写入都是一个以 wall_actions 记录开头的批次，记录以 INSERT ... SELECT ... WHERE <所需状态> 写入；
- * 其他语句都只在 WHERE EXISTS 该记录时执行，因此重复或竞争的请求不会重复修改，每次修改在记录中正好一行。记录保存目标、摘要和管理人员，
- * 从不保存作者。author_id 只在 SQL 中用于确定消息或禁言的对象，以及查看作者时读取。
+ * 其他语句都只在 WHERE EXISTS 该记录时执行，因此重复或竞争的请求不会重复修改，每次修改在记录中正好一行。记录保存目标、摘要、管理人员，
+ * 移动时还保存帖子移到了哪里；从不保存作者。author_id 只在 SQL 中用于确定消息或禁言的对象，以及查看作者时读取。
  */
 
 /**
  * An item as moderation sees it before acting. authorId is server-only: it decides `own` and, for a reveal, nothing
- * else. signedAuthorRole is the real role of a signed comment's signer, for the tier rule; null for anonymous items.
- * 管理操作前看到的内容。authorId 只在服务端使用：用于判断 `own`，查看作者时也只用于此。signedAuthorRole 是实名评论署名者的真实身份，
- * 用于档位规则；匿名内容为 null。
+ * else. signedAuthorRole is the real role of a signed post's author or a signed comment's signer, for the tier rule;
+ * null for anonymous items.
+ * 管理操作前看到的内容。authorId 只在服务端使用：用于判断 `own`，查看作者时也只用于此。signedAuthorRole 是实名帖作者或实名评论署名者的
+ * 真实身份，用于档位规则；匿名内容为 null。
  */
 export interface WallTargetFacts {
   targetType: WallTargetType;
   targetId: string;
   postId: string;
+  /** A comment's body; a post's title (when it has one) and body, a line apart, for the excerpt and the report snapshot. */
+  /** 评论的正文；帖子的标题（有标题时）和正文，中间隔一行，用于摘要和投诉快照。 */
   body: string;
   authorId: string;
-  /** A signed comment, whose author everyone already sees; false for every post and anonymous comment. */
-  /** 实名评论，所有人都已能看到其作者；所有帖子和匿名评论都为 false。 */
+  /** A signed post or comment, whose author everyone already sees; false for anonymous ones. */
+  /** 实名帖子或实名评论，所有人都已能看到其作者；匿名内容为 false。 */
   signed: boolean;
   signedAuthorRole: Role | null;
+  /**
+   * The post (or a comment's post) is shown by WALL_POST_AUTHOR_SHOWN: false for a signed post whose author is no
+   * longer active, which no member, moderators included, sees anywhere.
+   * 帖子（或评论所在的帖子）满足 WALL_POST_AUTHOR_SHOWN：作者账号已停用的实名帖为 false，任何成员（包括管理员）在任何地方都看不到它。
+   */
+  postShown: boolean;
+  /** A post's stored media_count, which a move checks against the new category; 0 for a comment. */
+  /** 帖子保存的 media_count，移动时与新分类的上限比较；评论为 0。 */
+  mediaCount: number;
   /** The item, or a comment's post, was deleted by its author. */
   /** 内容（或评论所在的帖子）已被作者删除。 */
   deleted: boolean;
@@ -70,6 +93,9 @@ export interface WallTargetFacts {
   /** A hidden post or comment. */
   /** 已隐藏的帖子或评论。 */
   hidden: boolean;
+  /** Hidden automatically by reports, not by a person. */
+  /** 因投诉自动隐藏，而不是由人工隐藏。 */
+  autoHidden: boolean;
   pinned: boolean;
 }
 
@@ -82,21 +108,31 @@ interface TargetRow {
   deleted_at: string | null;
   post_deleted_at: string | null;
   hidden: number;
+  auto_hidden: number;
   pinned: number;
   anonymous: number;
   signer_role: Role | null;
+  post_shown: number;
+  media_count: number;
 }
 
-/** Reads one post or comment, in any state, deleted included. Null when it never existed. */
-/** 读取一条帖子或评论，任何状态（包括已删除）。从未存在时为 null。 */
+/**
+ * Reads one post or comment, in any state, deleted included. Null when it never existed. The author's member row is
+ * joined only for signed content (`anonymous = 0`), for its role.
+ * 读取一条帖子或评论，任何状态（包括已删除）。从未存在时为 null。只有实名内容（`anonymous = 0`）才连接作者的成员记录，以读取其身份。
+ */
 export async function findWallTarget(db: D1Database, targetType: WallTargetType, targetId: string): Promise<WallTargetFacts | null> {
   const sql =
     targetType === 'post'
-      ? `SELECT p.id, p.author_id, p.body, p.id AS post_id, p.status AS post_status, p.deleted_at, NULL AS post_deleted_at,
-           p.status = 'hidden' AS hidden, p.pinned_at IS NOT NULL AS pinned, 1 AS anonymous, NULL AS signer_role
-         FROM wall_posts p WHERE p.id = ?1`
+      ? `SELECT p.id, p.author_id, ${wallPostExcerptSql('p')} AS body, p.id AS post_id, p.status AS post_status, p.deleted_at, NULL AS post_deleted_at,
+           p.status = 'hidden' AS hidden, p.auto_hidden, p.pinned_at IS NOT NULL AS pinned, p.anonymous, s.role AS signer_role, ${wallPostAuthorShownSql('p')} AS post_shown,
+           p.media_count
+         FROM wall_posts p
+         LEFT JOIN members s ON p.anonymous = 0 AND s.id = p.author_id
+         WHERE p.id = ?1`
       : `SELECT c.id, c.author_id, c.body, c.post_id, p.status AS post_status, c.deleted_at, p.deleted_at AS post_deleted_at,
-           c.hidden_at IS NOT NULL AS hidden, 0 AS pinned, c.anonymous, s.role AS signer_role
+           c.hidden_at IS NOT NULL AS hidden, c.auto_hidden, 0 AS pinned, c.anonymous, s.role AS signer_role, ${wallPostAuthorShownSql('p')} AS post_shown,
+           0 AS media_count
          FROM wall_comments c JOIN wall_posts p ON p.id = c.post_id
          LEFT JOIN members s ON c.anonymous = 0 AND s.id = c.author_id
          WHERE c.id = ?1`;
@@ -110,43 +146,41 @@ export async function findWallTarget(db: D1Database, targetType: WallTargetType,
     authorId: row.author_id,
     signed: Number(row.anonymous) === 0,
     signedAuthorRole: Number(row.anonymous) === 1 ? null : row.signer_role,
+    postShown: Number(row.post_shown) === 1,
+    mediaCount: Number(row.media_count),
     deleted: row.deleted_at !== null || row.post_deleted_at !== null,
     postStatus: row.post_status,
     hidden: Number(row.hidden) === 1,
+    autoHidden: Number(row.hidden) === 1 && Number(row.auto_hidden) === 1,
     pinned: Number(row.pinned) === 1,
   };
-}
-
-/** One row of the moderation queue before shaping: the post, the comment for a comment item, its open reports. */
-/** 管理队列中整理前的一行：帖子、评论类条目的评论，以及其未处理的投诉。 */
-export interface WallQueueRecord {
-  targetType: WallTargetType;
-  post: WallPostRecord;
-  comment: WallCommentRecord | null;
-  reports: WallReportRecord[];
-  muted: boolean;
-  /** The cursor this item stands at in its tab. */
-  /** 这一项在其标签中的游标位置。 */
-  at: string;
 }
 
 interface QueueTargetRow {
   target_type: WallTargetType;
   target_id: string;
   at: string;
+  /** Reports tab only: 1 when an open report on the item has an urgent reason. */
+  /** 仅「投诉」标签：内容的某条未处理投诉属于紧急原因时为 1。 */
+  urgent?: number;
 }
 
-/** The moderator a queue page is for: their id, and the role they view the wall as, for the tier rule. */
-/** 队列页面所面向的管理员：其 id，以及其查看表白墙所用的身份（用于档位规则）。 */
-export interface WallQueueReader {
-  id: string;
-  role: Role;
-}
+/**
+ * A position in a queue tab: (time, id), and in the reports tab also whether the item there is urgent, since that tab
+ * lists urgent items first.
+ * 队列标签中的位置：(时间, id)；「投诉」标签先列出紧急内容，因此还记录该位置的内容是否紧急。
+ */
+export type WallQueueCursor = WallCursor & { urgent?: boolean };
 
-/** The targets of one queue page, one more than `limit` so the caller knows there is a next page. */
-/** 队列一页的目标，比 `limit` 多取一个，以便调用方得知是否还有下一页。 */
-async function queueTargets(db: D1Database, reader: WallQueueReader, tab: WallQueueTab, cursor: WallCursor | null, limit: number): Promise<QueueTargetRow[]> {
-  const params = new WallSqlParams(reader.id);
+/**
+ * The targets of one queue page, one more than `limit` so the caller knows there is a next page. Nothing here reads
+ * who asks, so the page is the same for every moderator. The reports tab walks (urgent DESC, latest report DESC, id
+ * DESC), so its keyset compares the urgency first.
+ * 队列一页的目标，比 `limit` 多取一个，以便调用方得知是否还有下一页。这里不读取是谁在请求，因此每位管理员得到的这一页都相同。
+ * 「投诉」标签按 (urgent 降序, 最新投诉降序, id 降序) 遍历，因此其键集先比较是否紧急。
+ */
+async function queueTargets(db: D1Database, tab: WallQueueTab, cursor: WallQueueCursor | null, limit: number): Promise<QueueTargetRow[]> {
+  const params = new WallSqlParams();
   if (tab === 'pending') {
     const after = cursor ? `AND (p.created_at > ${params.add(cursor.at)} OR (p.created_at = ${params.add(cursor.at)} AND p.id > ${params.add(cursor.id)}))` : '';
     const result = await db
@@ -159,40 +193,59 @@ async function queueTargets(db: D1Database, reader: WallQueueReader, tab: WallQu
       .all<QueueTargetRow>();
     return result.results;
   }
-  const role = params.add(reader.role);
-  const source =
-    tab === 'reports' ? `SELECT target_type, target_id, latest_at AS at FROM (${wallReportedTargetsSql(role)})` : wallHiddenTargetsSql(role);
+  if (tab === 'reports') {
+    let after = '';
+    if (cursor) {
+      const urgent = params.add(cursor.urgent ? 1 : 0);
+      const at = params.add(cursor.at);
+      after = `WHERE (t.urgent < ${urgent} OR (t.urgent = ${urgent} AND (t.at < ${at} OR (t.at = ${at} AND t.target_id < ${params.add(cursor.id)}))))`;
+    }
+    const result = await db
+      .prepare(
+        `SELECT t.target_type, t.target_id, t.at, t.urgent FROM (SELECT target_type, target_id, latest_at AS at, urgent FROM (${WALL_REPORTED_TARGETS})) t
+         ${after} ORDER BY t.urgent DESC, t.at DESC, t.target_id DESC LIMIT ${params.add(limit + 1)}`,
+      )
+      .bind(...params.values)
+      .all<QueueTargetRow>();
+    return result.results;
+  }
   const after = cursor ? `WHERE (t.at < ${params.add(cursor.at)} OR (t.at = ${params.add(cursor.at)} AND t.target_id < ${params.add(cursor.id)}))` : '';
   const result = await db
-    .prepare(`SELECT t.target_type, t.target_id, t.at FROM (${source}) t ${after} ORDER BY t.at DESC, t.target_id DESC LIMIT ${params.add(limit + 1)}`)
+    .prepare(`SELECT t.target_type, t.target_id, t.at FROM (${WALL_HIDDEN_TARGETS}) t ${after} ORDER BY t.at DESC, t.target_id DESC LIMIT ${params.add(limit + 1)}`)
     .bind(...params.values)
     .all<QueueTargetRow>();
   return result.results;
 }
 
 /**
- * One page of a queue tab for moderator `reader`: pending posts oldest first; targets with open reports, latest
- * report first; hidden posts and comments, newest first. Items the reader wrote, and signed comments whose signer the
- * tier rule puts out of the reader's reach, are left out by the same WHERE the admin summary counts with, so the
- * queue only holds items the reader can act on. Anonymous items are never left out by who wrote them. Reports are
- * read without the reporter.
- * 管理员 `reader` 的某个队列标签的一页：待审核帖子从旧到新；有未处理投诉的目标按最新投诉从新到旧；已隐藏的帖子和评论从新到旧。
- * 读者自己写的内容，以及按档位规则读者无权处理其署名者的实名评论，都按管理概览计数所用的同一 WHERE 排除，因此队列中只有读者能处理的内容。
- * 匿名内容从不因作者是谁而被排除。读取投诉时不含投诉人。
+ * One page of a queue tab for moderator `readerId`: pending posts oldest first; targets with open reports, those with
+ * an urgent report first, each part by latest report; hidden posts and comments, newest first. Every moderator gets the
+ * same items in the same order, by the same WHERE the admin summary counts with: their own items and signed items
+ * whose author outranks them included (toWallQueueItem marks those with WallQueueItem.access). Only signed posts whose
+ * author is no longer active (shown nowhere) are left out. The reader is read only for 心动 (liked_by_me) on the
+ * posts. Reports are read without the reporter.
+ * 管理员 `readerId` 的某个队列标签的一页：待审核帖子从旧到新；有未处理投诉的目标先列出有紧急投诉的，每部分按最新投诉从新到旧；
+ * 已隐藏的帖子和评论从新到旧。每位管理员按管理概览计数所用的同一 WHERE 得到相同的内容和顺序：包括自己的内容和作者职位不低于自己的实名内容
+ * （由 toWallQueueItem 用 WallQueueItem.access 标明）。只有作者账号已停用（在任何地方都不显示）的实名帖被排除。读者只用于读取帖子的心动
+ * （liked_by_me）。读取投诉时不含投诉人。
  */
 export async function listWallQueue(
   db: D1Database,
-  reader: WallQueueReader,
+  readerId: string,
   tab: WallQueueTab,
-  cursor: WallCursor | null,
+  cursor: WallQueueCursor | null,
   now: string,
   limit: number = WALL_ADMIN_PAGE,
-): Promise<{ items: WallQueueRecord[]; nextCursor: WallCursor | null }> {
-  const readerId = reader.id;
-  const targets = await queueTargets(db, reader, tab, cursor, limit);
+): Promise<{ items: WallQueueRecord[]; nextCursor: WallQueueCursor | null }> {
+  const targets = await queueTargets(db, tab, cursor, limit);
   const page = targets.slice(0, limit);
   const lastTarget = page[page.length - 1];
-  const nextCursor = targets.length > limit && lastTarget ? { at: lastTarget.at, id: lastTarget.target_id } : null;
+  const nextCursor: WallQueueCursor | null =
+    targets.length > limit && lastTarget
+      ? tab === 'reports'
+        ? { at: lastTarget.at, id: lastTarget.target_id, urgent: Number(lastTarget.urgent ?? 0) === 1 }
+        : { at: lastTarget.at, id: lastTarget.target_id }
+      : null;
   if (page.length === 0) return { items: [], nextCursor };
 
   const commentIds = page.filter((target) => target.target_type === 'comment').map((target) => target.target_id);
@@ -269,20 +322,24 @@ interface ActionInsert {
   postId: string;
   excerpt: string;
   reason: string | null;
+  /** wall_actions.meta: wallMoveMeta for move_post, null for every other action. */
+  /** wall_actions.meta：move_post 为 wallMoveMeta，其他操作为 null。 */
+  meta: string | null;
   now: string;
 }
 
 /**
- * The log row of a change on a post, written only WHERE `guard` (over wall_posts p) holds. ?1 is the action id.
- * 针对帖子修改的记录，只在 `guard`（基于 wall_posts p）成立时写入。?1 是记录 id。
+ * The log row of a change on a post, written only WHERE `guard` (over wall_posts p) holds. ?1 is the action id, ?4 the
+ * post; `extra` binds from ?9 on.
+ * 针对帖子修改的记录，只在 `guard`（基于 wall_posts p）成立时写入。?1 是记录 id，?4 是帖子；`extra` 从 ?9 开始绑定。
  */
 function postAction(db: D1Database, action: ActionInsert, guard: string, extra: unknown[] = []): D1PreparedStatement {
   return db
     .prepare(
-      `INSERT INTO wall_actions (id, actor_id, action, target_type, target_id, post_id, excerpt, reason, created_at)
-       SELECT ?1, ?2, ?3, 'post', p.id, p.id, ?5, ?6, ?7 FROM wall_posts p WHERE p.id = ?4 AND ${guard}`,
+      `INSERT INTO wall_actions (id, actor_id, action, target_type, target_id, post_id, excerpt, reason, created_at, meta)
+       SELECT ?1, ?2, ?3, 'post', p.id, p.id, ?5, ?6, ?7, ?8 FROM wall_posts p WHERE p.id = ?4 AND ${guard}`,
     )
-    .bind(action.id, action.actorId, action.action, action.targetId, action.excerpt, action.reason, action.now, ...extra);
+    .bind(action.id, action.actorId, action.action, action.targetId, action.excerpt, action.reason, action.now, action.meta, ...extra);
 }
 
 /** The same for a comment, WHERE `guard` over wall_comments c holds. */
@@ -353,7 +410,7 @@ export interface WallChangeInput {
   now: string;
 }
 
-function actionOf(input: WallChangeInput, action: WallActionKind): ActionInsert {
+function actionOf(input: WallChangeInput, action: WallActionKind, meta: string | null = null): ActionInsert {
   return {
     id: randomId('wac'),
     actorId: input.actorId,
@@ -363,14 +420,21 @@ function actionOf(input: WallChangeInput, action: WallActionKind): ActionInsert 
     postId: input.target.postId,
     excerpt: input.excerpt,
     reason: input.reason,
+    meta,
     now: input.now,
   };
 }
 
-/** pending -> published, with published_at now and an approved notice. */
-/** 待审核 -> 已上墙，published_at 为当前时间，并发出 approved 消息。 */
-export function approveWallPost(db: D1Database, input: WallChangeInput): Promise<WallChange> {
+/**
+ * pending -> published, with published_at and feed_at now, the expiry counted from now (wallExpiresAt of the post's
+ * category and details, read just before the batch), and an approved notice.
+ * 待审核 -> 已上墙，published_at 和 feed_at 为当前时间，过期时间从现在算起（按帖子的分类和字段调用 wallExpiresAt，在批次之前读取），
+ * 并发出 approved 消息。
+ */
+export async function approveWallPost(db: D1Database, input: WallChangeInput): Promise<WallChange> {
   const action = actionOf(input, 'approve_post');
+  const post = await db.prepare('SELECT category, details FROM wall_posts WHERE id = ?1').bind(input.target.targetId).first<{ category: string; details: string | null }>();
+  const expiresAt = post && isWallCategory(post.category) ? wallExpiresAt(post.category, readStoredWallDetails(post.details), new Date(input.now)) : null;
   return runChange(
     db,
     [
@@ -378,10 +442,11 @@ export function approveWallPost(db: D1Database, input: WallChangeInput): Promise
       authorNotice(db, action.id, input.target, 'approved', null, input.now),
       db
         .prepare(
-          `UPDATE wall_posts SET status = 'published', hold_reason = NULL, published_at = ?3, moderated_at = ?3, moderated_by = ?4, moderation_reason = NULL
+          `UPDATE wall_posts SET status = 'published', hold_reason = NULL, published_at = ?3, feed_at = ?3, expires_at = ?5, moderated_at = ?3, moderated_by = ?4,
+             moderation_reason = NULL
            WHERE id = ?2 AND ${LOGGED('?1')}`,
         )
-        .bind(action.id, input.target.targetId, input.now, input.actorId),
+        .bind(action.id, input.target.targetId, input.now, input.actorId, expiresAt),
     ],
     stateStatement(db, input.target, action.id),
   );
@@ -446,7 +511,7 @@ export function restoreWallPost(db: D1Database, input: WallChangeInput): Promise
       resolveReports(db, action.id, input.target, 'dismissed', input.actorId, input.now),
       db
         .prepare(
-          `UPDATE wall_posts SET status = 'published', auto_hidden = 0, published_at = COALESCE(published_at, ?3), moderated_at = ?3, moderated_by = ?4,
+          `UPDATE wall_posts SET status = 'published', auto_hidden = 0, published_at = COALESCE(published_at, ?3), feed_at = COALESCE(feed_at, published_at, ?3), moderated_at = ?3, moderated_by = ?4,
              moderation_reason = NULL
            WHERE id = ?2 AND ${LOGGED('?1')}`,
         )
@@ -454,6 +519,101 @@ export function restoreWallPost(db: D1Database, input: WallChangeInput): Promise
     ],
     stateStatement(db, input.target, action.id),
   );
+}
+
+/**
+ * A move: the post's category, kind and feed time as read for the plan, where it goes, the plan, and for a pending post
+ * its holds in the new place (wallMovedHolds; null leaves the holds as they are).
+ * 一次移动：制定计划时读取的帖子分类、小类和排序时间，移动的目标，计划本身，以及待审核帖子在新位置的审核原因（wallMovedHolds；
+ * 为 null 时审核原因保持不变）。
+ */
+export interface WallMoveChange extends WallChangeInput {
+  from: { category: WallCategory; kind: WallKind; feedAt: string | null };
+  to: { category: WallCategory; kind: WallKind };
+  plan: WallMovePlan;
+  holds: readonly WallHoldReason[] | null;
+}
+
+/**
+ * Files a post under another category and kind (planWallMove decided the rest), logged as move_post with the reason
+ * and, in meta, where it moved from and to (wallMoveMeta). The log row is written only while the post is not deleted
+ * and still has the category, kind and feed time the plan was made from, so a racing move, approval or 擦亮 makes
+ * this one change nothing instead of writing a stale expiry. While the post is pending, its wall_post_holds rows (and
+ * the legacy hold_reason old builds read: contact when contact is among them, else review) are replaced by `holds` in
+ * the same batch, so the queue and the author's 我的帖子 never show a reason that belonged to the old category.
+ * 把帖子移到另一个分类和小类（其余内容由 planWallMove 决定），并连同理由记录为 move_post，meta 中记下从哪里移到哪里（wallMoveMeta）。
+ * 只有帖子未删除、且仍是制定计划时的分类、小类和排序时间时才写入记录，因此同时发生的移动、审核通过或擦亮会让这次移动不做任何修改，
+ * 而不是写入过时的过期时间。帖子仍待审核时，其 wall_post_holds 记录（以及旧版本读取的 hold_reason：包含联系方式时为 contact，否则为 review）
+ * 在同一批次中替换为 `holds`，因此审核队列和作者的「我的帖子」永远不会显示属于旧分类的原因。
+ */
+export function moveWallPost(db: D1Database, input: WallMoveChange): Promise<WallChange> {
+  const action = actionOf(input, 'move_post', wallMoveMeta({ from: input.from, to: input.to }));
+  const statements = [
+    postAction(db, action, 'p.deleted_at IS NULL AND p.category = ?9 AND p.kind = ?10 AND p.feed_at IS ?11', [input.from.category, input.from.kind, input.from.feedAt]),
+    db
+      .prepare(
+        `UPDATE wall_posts SET category = ?3, kind = ?4, details = ?5, expires_at = ?6, resolved_at = CASE WHEN ?7 = 1 THEN NULL ELSE resolved_at END
+         WHERE id = ?2 AND ${LOGGED('?1')}`,
+      )
+      .bind(action.id, input.target.targetId, input.to.category, input.to.kind, JSON.stringify(input.plan.details), input.plan.expiresAt, input.plan.clearResolved ? 1 : 0),
+  ];
+  if (input.holds !== null) {
+    const pending = `${LOGGED('?1')} AND EXISTS (SELECT 1 FROM wall_posts WHERE id = ?2 AND status = 'pending')`;
+    statements.push(
+      db.prepare(`DELETE FROM wall_post_holds WHERE post_id = ?2 AND ${pending}`).bind(action.id, input.target.targetId),
+      db
+        .prepare(`INSERT INTO wall_post_holds (post_id, reason) SELECT ?2, j.value FROM json_each(?3) j WHERE ${pending}`)
+        .bind(action.id, input.target.targetId, JSON.stringify(input.holds)),
+      db
+        .prepare(`UPDATE wall_posts SET hold_reason = ?3 WHERE id = ?2 AND status = 'pending' AND ${LOGGED('?1')}`)
+        // The legacy column follows the new holds; with none left it is NULL, so a later run of 0022 never adds a false
+        // 'review' hold back.
+        // 旧列跟随新的审核原因；一个原因都不剩时为 NULL，因此之后再次运行 0022 也不会补回一个错误的 'review' 原因。
+        .bind(action.id, input.target.targetId, input.holds.length === 0 ? null : input.holds.includes('contact') ? 'contact' : 'review'),
+    );
+  }
+  return runChange(db, statements, stateStatement(db, input.target, action.id));
+}
+
+/** What a move reads about the author of a signed post, as at the post's creation. */
+/** 移动时读取的实名帖作者的情况，以发帖时为准。 */
+export interface WallMoveAuthorFacts {
+  role: Role;
+  actingRole: string | null;
+  memberCreatedAt: string;
+  /** When the post was written. */
+  /** 帖子写下的时间。 */
+  postCreatedAt: string;
+  /** Another post of theirs with images had been published by then (and is still published, as the viewer state counts it). */
+  /** 到那时，作者另一条带图片的帖子已经发布过（并且现在仍是已发布状态，与查看者状态的计算方式一致）。 */
+  hadPublishedImagePost: boolean;
+}
+
+/**
+ * The author facts wallMovedHolds needs, for a signed post only: the member row is joined on `anonymous = 0`, so an
+ * anonymous post never reads its author's row and this answers null. Null too when the author's row is gone.
+ * wallMovedHolds 所需的作者情况，只针对实名帖：成员表以 `anonymous = 0` 为条件连接，因此匿名帖从不读取其作者的记录，此时返回 null。
+ * 作者记录已不存在时也为 null。
+ */
+export async function findWallMoveAuthorFacts(db: D1Database, postId: string): Promise<WallMoveAuthorFacts | null> {
+  const row = await db
+    .prepare(
+      `SELECT m.role, m.acting_role, m.created_at AS member_created_at, p.created_at AS post_created_at,
+         EXISTS (SELECT 1 FROM wall_posts q WHERE q.author_id = p.author_id AND q.id <> p.id AND q.status = 'published' AND q.media_count > 0
+           AND q.published_at <= p.created_at) AS had_image_post
+       FROM wall_posts p JOIN members m ON p.anonymous = 0 AND m.id = p.author_id
+       WHERE p.id = ?1`,
+    )
+    .bind(postId)
+    .first<{ role: Role; acting_role: string | null; member_created_at: string; post_created_at: string; had_image_post: number }>();
+  if (!row) return null;
+  return {
+    role: row.role,
+    actingRole: row.acting_role,
+    memberCreatedAt: row.member_created_at,
+    postCreatedAt: row.post_created_at,
+    hadPublishedImagePost: Number(row.had_image_post) === 1,
+  };
 }
 
 /** Pins a published post while fewer than WALL_PIN_MAX are pinned. */
@@ -467,7 +627,7 @@ export function pinWallPost(db: D1Database, input: WallChangeInput): Promise<Wal
         db,
         action,
         `p.status = 'published' AND p.deleted_at IS NULL AND p.pinned_at IS NULL
-         AND (SELECT COUNT(*) FROM wall_posts WHERE pinned_at IS NOT NULL AND status = 'published' AND deleted_at IS NULL) < ?8`,
+         AND (SELECT COUNT(*) FROM wall_posts WHERE pinned_at IS NOT NULL AND status = 'published' AND deleted_at IS NULL) < ?9`,
         [WALL_PIN_MAX],
       ),
       db.prepare(`UPDATE wall_posts SET pinned_at = ?3, pinned_by = ?4 WHERE id = ?2 AND ${LOGGED('?1')}`).bind(action.id, input.target.targetId, input.now, input.actorId),
@@ -545,7 +705,7 @@ export function dismissWallReports(db: D1Database, input: WallChangeInput): Prom
           authorNotice(db, action.id, input.target, 'restored', null, input.now, "p.status = 'hidden' AND p.auto_hidden = 1 AND p.deleted_at IS NULL"),
           db
             .prepare(
-              `UPDATE wall_posts SET status = 'published', auto_hidden = 0, published_at = COALESCE(published_at, ?3), moderated_at = ?3, moderated_by = ?4,
+              `UPDATE wall_posts SET status = 'published', auto_hidden = 0, published_at = COALESCE(published_at, ?3), feed_at = COALESCE(feed_at, published_at, ?3), moderated_at = ?3, moderated_by = ?4,
                  moderation_reason = NULL
                WHERE id = ?2 AND status = 'hidden' AND auto_hidden = 1 AND deleted_at IS NULL AND ${LOGGED('?1')}`,
             )
@@ -600,17 +760,18 @@ export async function placeWallMute(db: D1Database, input: WallChangeInput & { u
 
 /**
  * What deciding a lift needs about mute m, for reader ?1: `own` (the mute was placed on the reader) and the real role
- * of the signer when the mute was placed from a signed comment. The signer is joined only when `anonymous = 0`, so a
- * mute placed from a post or an anonymous comment never reads its author's member row. findWallMute and
- * listActiveWallMutes both read these columns, and the routes decide both through wallItemDecision, so canLift in the
- * list is exactly what the lift route answers.
- * 判断能否解除禁言 m 所需的信息（读者为 ?1）：`own`（禁言施加在读者身上），以及禁言来自实名评论时署名者的真实身份。只有
- * `anonymous = 0` 时才连接署名者，因此来自帖子或匿名评论的禁言从不读取其作者的成员记录。findWallMute 和 listActiveWallMutes
+ * of the author when the mute was placed from a signed post or a signed comment. The author is joined only when the
+ * item has `anonymous = 0`, so a mute placed from anything anonymous never reads its author's member row.
+ * findWallMute and listActiveWallMutes both read these columns, and the routes decide both through wallItemDecision,
+ * so canLift in the list is exactly what the lift route answers.
+ * 判断能否解除禁言 m 所需的信息（读者为 ?1）：`own`（禁言施加在读者身上），以及禁言来自实名帖子或实名评论时作者的真实身份。只有内容的
+ * `anonymous = 0` 时才连接作者，因此来自任何匿名内容的禁言从不读取其作者的成员记录。findWallMute 和 listActiveWallMutes
  * 都读取这些列，接口也都通过 wallItemDecision 判断，因此列表中的 canLift 与解除接口的回答完全一致。
  */
-const MUTE_DECISION_COLUMNS = `m.member_id = ?1 AS own, mc.anonymous AS from_anonymous, ms.role AS signer_role`;
+const MUTE_DECISION_COLUMNS = `m.member_id = ?1 AS own, COALESCE(mc.anonymous, mp.anonymous) AS from_anonymous, ms.role AS signer_role`;
 const MUTE_DECISION_JOINS = `LEFT JOIN wall_comments mc ON m.target_type = 'comment' AND mc.id = m.target_id
-       LEFT JOIN members ms ON mc.anonymous = 0 AND ms.id = mc.author_id`;
+       LEFT JOIN wall_posts mp ON m.target_type = 'post' AND mp.id = m.target_id
+       LEFT JOIN members ms ON COALESCE(mc.anonymous, mp.anonymous) = 0 AND ms.id = COALESCE(mc.author_id, mp.author_id)`;
 
 interface MuteDecisionRow {
   own: number;
@@ -618,8 +779,8 @@ interface MuteDecisionRow {
   signer_role: Role | null;
 }
 
-/** The decision facts of one mute row: signedAuthorRole only for a mute placed from a signed comment. */
-/** 一条禁言记录的判断依据：只有来自实名评论的禁言才有 signedAuthorRole。 */
+/** The decision facts of one mute row: signedAuthorRole only for a mute placed from a signed post or comment. */
+/** 一条禁言记录的判断依据：只有来自实名帖子或实名评论的禁言才有 signedAuthorRole。 */
 function muteDecisionOf(row: MuteDecisionRow): WallDecisionFacts {
   const signed = row.from_anonymous !== null && Number(row.from_anonymous) === 0;
   return { own: Number(row.own) === 1, signedAuthorRole: signed ? row.signer_role : null };
@@ -699,9 +860,12 @@ function personOf(row: PersonColumns): WallPersonRecord | null {
 const MUTES_MAX = 200;
 
 /**
- * Active mutes, newest first, with the moderator who placed each and never the member. Mutes on the reader are left
- * out, as their own items are in the queue. Each carries the same decision facts findWallMute reads, for canLift.
- * 有效的禁言，从新到旧，带上施加禁言的管理员，从不包含被禁言的成员。与队列不显示自己的内容一样，施加在读者身上的禁言不显示。
+ * Active mutes, newest first, with the moderator who placed each and never the member. Every moderator gets the same
+ * list, mutes placed on the reader included (with own set, so canLift is false), as the queue includes their own
+ * items: a list that left them out would show anyone comparing two moderators' lists who was muted from an anonymous
+ * item. Each carries the same decision facts findWallMute reads, for canLift.
+ * 有效的禁言，从新到旧，带上施加禁言的管理员，从不包含被禁言的成员。与队列包含读者自己的内容一样，每位管理员得到的列表都相同，
+ * 包括施加在读者身上的禁言（带有 own，因此 canLift 为 false）：如果列表排除这些，任何人比较两位管理员的列表就能知道是谁因匿名内容被禁言。
  * 每条都带有与 findWallMute 读取的相同的判断依据，用于 canLift。
  */
 export async function listActiveWallMutes(db: D1Database, readerId: string, now: string): Promise<WallMuteRecord[]> {
@@ -711,7 +875,7 @@ export async function listActiveWallMutes(db: D1Database, readerId: string, now:
          a.id AS by_id, a.display_name AS by_name, a.avatar_key AS by_avatar, a.role AS by_role, ${MUTE_DECISION_COLUMNS}
        FROM wall_mutes m LEFT JOIN members a ON a.id = m.created_by
        ${MUTE_DECISION_JOINS}
-       WHERE m.lifted_at IS NULL AND (m.until IS NULL OR m.until > ?2) AND m.member_id <> ?1
+       WHERE m.lifted_at IS NULL AND (m.until IS NULL OR m.until > ?2)
        ORDER BY m.created_at DESC, m.id DESC LIMIT ?3`,
     )
     .bind(readerId, now, MUTES_MAX)
@@ -772,7 +936,7 @@ export async function listWallActions(
   const after = cursor ? `WHERE (w.created_at < ${params.add(cursor.at)} OR (w.created_at = ${params.add(cursor.at)} AND w.id < ${params.add(cursor.id)}))` : '';
   const result = await db
     .prepare(
-      `SELECT w.id, w.action, w.target_type, w.target_id, w.post_id, w.excerpt, w.reason, w.created_at,
+      `SELECT w.id, w.action, w.target_type, w.target_id, w.post_id, w.excerpt, w.reason, w.meta, w.created_at,
          a.id AS by_id, a.display_name AS by_name, a.avatar_key AS by_avatar, a.role AS by_role
        FROM wall_actions w LEFT JOIN members a ON a.id = w.actor_id
        ${after}
@@ -788,6 +952,7 @@ export async function listWallActions(
         post_id: string | null;
         excerpt: string | null;
         reason: string | null;
+        meta: string | null;
         created_at: string;
       }
     >();
@@ -800,6 +965,7 @@ export async function listWallActions(
     postId: row.post_id,
     excerpt: row.excerpt,
     reason: row.reason,
+    meta: row.meta,
     createdAt: row.created_at,
   }));
   const shown = actions.slice(0, limit);

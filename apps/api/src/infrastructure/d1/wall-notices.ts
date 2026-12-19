@@ -1,7 +1,7 @@
 import { WALL_NOTICE_PAGE, wallExcerpt, type Role, type WallNoticeKind } from '@utmmsc/shared';
 import type { WallCursor } from '../../domain/wall/cursor';
 import type { WallNoticeRecord, WallVoiceRecord } from '../../domain/wall/shape';
-import { WallSqlParams } from './wall-sql';
+import { wallPostExcerptSql, WallSqlParams } from './wall-sql';
 
 /**
  * 表白墙消息. A comment or reply notice shows its comment's voice, read from the comment exactly as the post shows it:
@@ -83,9 +83,10 @@ function toRecord(row: NoticeRow): WallNoticeRecord {
 
 /**
  * The reader's notices, newest first after `cursor`, walking wall_notices_inbox. postExcerpt is filled only while the
- * reader may still open the post (moderator says whether they may open any status).
+ * reader may still open the post (moderator says whether they may open any status), cut from its title when it has
+ * one, else from its body (wallPostExcerptSql).
  * 读者的消息，从 `cursor` 之后按从新到旧排列，按 wall_notices_inbox 索引遍历。只有读者仍能打开帖子时才填写 postExcerpt
- * （moderator 表示读者能否打开任何状态的帖子）。
+ * （moderator 表示读者能否打开任何状态的帖子），有标题时取自标题，否则取自正文（wallPostExcerptSql）。
  */
 export async function listWallNotices(
   db: D1Database,
@@ -102,7 +103,7 @@ export async function listWallNotices(
       `SELECT n.id, n.kind, n.created_at, n.read_at, n.post_id, n.comment_id, n.text, n.until, n.auto_hidden,
          c.anonymous, c.alias, c.body AS comment_body,
          s.id AS signer_id, s.display_name AS signer_name, s.avatar_key AS signer_avatar, s.role AS signer_role,
-         p.body AS post_body,
+         ${wallPostExcerptSql('p')} AS post_body,
          CASE WHEN p.id IS NOT NULL AND p.deleted_at IS NULL AND (p.status = 'published' OR p.author_id = ?1 OR ${canModerate} = 1) THEN 1 ELSE 0 END AS post_visible
        ${NOTICE_JOINS}
        WHERE n.recipient_id = ?1 AND ${NOTICE_SHOWN} ${after}

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MemberSelf, WallComment, WallFeedResponse, WallPerson, WallPost, WallViewer } from '@utmmsc/shared';
+import type { MemberSelf, WallComment, WallFeedResponse, WallMedia, WallPerson, WallPost, WallSearchResponse, WallViewer } from '@utmmsc/shared';
 import { createUpdateHolds } from '../../../app/pwa';
 import { ApiClientError } from '../../../shared/api/errors';
+import { useLocaleStore } from '../../../shared/i18n/locale';
 import { useSessionStore } from '../../../shared/session/store';
 import { useCommentBarState, type CommentTarget } from '../../moments/comment/useCommentBar';
 import {
@@ -12,10 +13,12 @@ import {
   bindWallToSession,
   createWallStore,
   wallPersonOf,
+  wallSwitchedIdentity,
   type WallStoreApi,
   type WallStoreDeps,
 } from './wallStore';
 import { effectiveLike } from './wallModel';
+import { WALL_LATEST_KEY, wallFeedKey, type WallDraftMedia } from '../model';
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -48,10 +51,21 @@ function at(n: number): string {
 function post(n: number, extra: Partial<WallPost> = {}): WallPost {
   return {
     id: `w${n}`,
+    category: 'crush',
+    kind: 'confess',
+    anonymous: true,
+    author: null,
+    title: null,
     body: `表白 ${n}`,
     to: null,
+    details: {},
+    media: [],
     theme: 'plum',
     createdAt: at(n),
+    bumpedAt: null,
+    state: 'open',
+    resolvedAt: null,
+    expiresAt: null,
     pinned: false,
     likeCount: 0,
     likedByMe: false,
@@ -60,7 +74,10 @@ function post(n: number, extra: Partial<WallPost> = {}): WallPost {
     canDelete: false,
     canReport: true,
     canInteract: true,
+    canLike: true,
     canModerate: false,
+    canResolve: false,
+    canBump: false,
     ...extra,
   };
 }
@@ -82,7 +99,18 @@ function comment(id: string, n: number, extra: Partial<WallComment> = {}): WallC
   };
 }
 
-const VIEWER: WallViewer = { mutedUntil: null, muteReason: null, canModerate: false, canReveal: false, canAudit: false, canManage: false, reviewMode: 'off', postsLeft: 5 };
+const VIEWER: WallViewer = {
+  mutedUntil: null,
+  muteReason: null,
+  canModerate: false,
+  canReveal: false,
+  canAudit: false,
+  canManage: false,
+  reviewMode: 'off',
+  postsLeft: 5,
+  imagesReviewed: false,
+  mediaToken: 'tok_media',
+};
 
 const feed = (posts: WallPost[], extra: Partial<WallFeedResponse> = {}): WallFeedResponse => ({ pinned: [], posts, nextCursor: null, viewer: VIEWER, ...extra });
 const apiError = (status: number, code: string, message = '出错了') => new ApiClientError(status, code, message);
@@ -93,6 +121,7 @@ function harness() {
   const calls: Record<Method, Call[]> = {
     feed: [],
     mine: [],
+    search: [],
     post: [],
     create: [],
     remove: [],
@@ -108,6 +137,9 @@ function harness() {
     pinPost: [],
     unpinPost: [],
     mute: [],
+    resolve: [],
+    bump: [],
+    upload: [],
   };
   const fake =
     (method: Method) =>
@@ -131,6 +163,7 @@ function harness() {
     holdUpdate: () => holds.take(),
     toast: (text) => toasts.push(text),
     announce: vi.fn(),
+    revokeUrl: vi.fn(),
   };
   const store = createWallStore(deps);
   const answer = (method: Method, index: number, value: unknown) => calls[method][index]?.reply.resolve(value);
@@ -151,11 +184,19 @@ function harness() {
 }
 
 const flush = () => vi.advanceTimersByTimeAsync(0);
+const LATEST = WALL_LATEST_KEY;
+const HOT = wallFeedKey({ sort: 'hot', category: null, open: false });
 
 async function openLatest(h: ReturnType<typeof harness>, posts: WallPost[], extra: Partial<WallFeedResponse> = {}) {
   void h.store.getState().loadList('latest', 'refresh');
   h.answer('feed', h.calls.feed.length - 1, feed(posts, extra));
   await flush();
+}
+
+const mineOf: Partial<WallPost> = { isMine: true, canDelete: true, canResolve: true, author: ME };
+
+function sell(n: number, extra: Partial<WallPost> = {}): WallPost {
+  return post(n, { category: 'market', kind: 'sell', anonymous: false, author: ME, title: `物品 ${n}`, theme: 'sand', canLike: false, ...extra });
 }
 
 async function openDetail(h: ReturnType<typeof harness>, target: WallPost, comments: WallComment[] = []) {
@@ -183,7 +224,7 @@ describe('wall store', () => {
       await flush();
       h.answer('feed', 0, feed([post(1)]));
       await flush();
-      expect(h.store.getState().lists.latest?.ids).toEqual(['w2', 'w1']);
+      expect(h.store.getState().lists[LATEST]?.ids).toEqual(['w2', 'w1']);
     });
 
     it('shares a load in flight and reuses a fresh list when opened again', async () => {
@@ -191,7 +232,7 @@ describe('wall store', () => {
       void h.store.getState().loadList('hot');
       void h.store.getState().loadList('hot');
       expect(h.calls.feed).toHaveLength(1);
-      expect(h.calls.feed[0]?.args).toEqual(['hot', null]);
+      expect(h.calls.feed[0]?.args).toEqual(['hot', null, { category: null, open: false }]);
       h.answer('feed', 0, feed([post(1)]));
       await flush();
       void h.store.getState().loadList('hot');
@@ -210,8 +251,8 @@ describe('wall store', () => {
       await flush();
       h.answer('feed', 1, { pinned: [], posts: [post(1)], nextCursor: null, viewer: VIEWER });
       await flush();
-      expect(h.store.getState().lists.latest?.ids).toEqual(['w4', 'w3']);
-      expect(h.store.getState().lists.latest?.nextCursor).toBe('c2');
+      expect(h.store.getState().lists[LATEST]?.ids).toEqual(['w4', 'w3']);
+      expect(h.store.getState().lists[LATEST]?.nextCursor).toBe('c2');
     });
 
     it('ignores an older detail answer, and every answer after a sign-out', async () => {
@@ -228,7 +269,7 @@ describe('wall store', () => {
       h.store.getState().reset();
       h.answer('feed', 0, feed([post(1)]));
       await flush();
-      expect(h.store.getState().lists.latest).toBeUndefined();
+      expect(h.store.getState().lists[LATEST]).toBeUndefined();
       expect(h.store.getState().posts).toEqual({});
     });
 
@@ -239,7 +280,7 @@ describe('wall store', () => {
       h.fail('post', 0, apiError(404, 'wall_post_not_found', '这条表白不存在或已被隐藏'));
       await flush();
       expect(h.store.getState().details.w1?.status).toBe('unavailable');
-      expect(h.store.getState().lists.latest?.ids).toEqual([]);
+      expect(h.store.getState().lists[LATEST]?.ids).toEqual([]);
     });
   });
 
@@ -363,7 +404,7 @@ describe('wall store', () => {
       expect(clientId).toBe('');
       expect(h.calls.comment).toHaveLength(0);
       expect(h.store.getState().pendingComments.w1).toBeUndefined();
-      expect(h.toasts).toEqual(['评论里不能留联系方式，可以直接私信对方']);
+      expect(h.toasts).toEqual(['评论里不能留联系方式。实名帖可以点作者名字加好友。']);
     });
 
     it('marks a failed comment for 重新发送, and the resend uses the same clientId', async () => {
@@ -505,18 +546,18 @@ describe('wall store', () => {
       const pinning = h.store.getState().pinPost('w2', true);
       h.answer('pinPost', 0, { ok: true });
       expect(await pinning).toBe(true);
-      expect(h.store.getState().lists.latest).toMatchObject({ pinned: ['w2'], ids: ['w3', 'w1'] });
+      expect(h.store.getState().lists[LATEST]).toMatchObject({ pinned: ['w2'], ids: ['w3', 'w1'] });
       expect(h.store.getState().posts.w2?.pinned).toBe(true);
       // A page 1 that left before the pin does not take it back.
       // 置顶之前发出的第一页请求不会把它撤回。
       h.answer('feed', 1, feed([post(3, { canModerate: true }), post(2, { canModerate: true }), post(1, { canModerate: true })]));
       await flush();
-      expect(h.store.getState().lists.latest).toMatchObject({ pinned: ['w2'], ids: ['w3', 'w1'] });
+      expect(h.store.getState().lists[LATEST]).toMatchObject({ pinned: ['w2'], ids: ['w3', 'w1'] });
 
       const unpinning = h.store.getState().pinPost('w2', false);
       h.answer('unpinPost', 0, { ok: true });
       expect(await unpinning).toBe(true);
-      expect(h.store.getState().lists.latest).toMatchObject({ pinned: [], ids: ['w3', 'w2', 'w1'] });
+      expect(h.store.getState().lists[LATEST]).toMatchObject({ pinned: [], ids: ['w3', 'w2', 'w1'] });
       expect(h.toasts).toEqual(['已置顶', '已取消置顶']);
     });
 
@@ -527,7 +568,7 @@ describe('wall store', () => {
       h.fail('pinPost', 0, apiError(409, 'wall_pin_limit', '最多置顶 3 条'));
       expect(await pinning).toBe(false);
       expect(h.toasts).toEqual(['最多置顶 3 条']);
-      expect(h.store.getState().lists.latest).toMatchObject({ pinned: [], ids: ['w2', 'w1'] });
+      expect(h.store.getState().lists[LATEST]).toMatchObject({ pinned: [], ids: ['w2', 'w1'] });
       expect(h.store.getState().posts.w1?.pinned).toBe(false);
     });
   });
@@ -619,7 +660,18 @@ describe('wall store', () => {
       h.store.getState().updateDraft({ body: '喜欢你', to: '图书馆三楼的你', theme: 'sage' });
       const draft = h.store.getState().draft;
       becomeStudent();
-      expect(h.store.getState().draft).toEqual({ clientId: 'cli_00000001', body: '喜欢你', to: '图书馆三楼的你', theme: 'sage' });
+      expect(h.store.getState().draft).toEqual({
+        clientId: 'cli_00000001',
+        category: 'crush',
+        kind: 'confess',
+        anonymous: true,
+        title: '',
+        to: '图书馆三楼的你',
+        body: '喜欢你',
+        details: {},
+        theme: 'sage',
+        media: [],
+      });
       expect(h.store.getState().draft).toBe(draft);
       // 发布 afterwards still sends the same clientId, so a post the server already has is never made twice.
       // 之后「发布」仍发送同一个 clientId，服务器已经有的帖子不会被发成两条。
@@ -727,7 +779,7 @@ describe('wall store', () => {
       h.answer('mine', 0, { posts: [post(6, { isMine: true, canModerate: true })], nextCursor: null });
       h.answer('post', 0, { post: post(1, { canModerate: true }), comments: [comment('c1', 1, { canModerate: true, hidden: { at: at(2), reason: null } })], viewer: { ...VIEWER, canModerate: true } });
       await flush();
-      expect(h.store.getState().lists.latest?.status).toBe('loading');
+      expect(h.store.getState().lists[LATEST]?.status).toBe('loading');
       expect(h.store.getState().lists.mine?.status).toBe('loading');
       expect(h.store.getState().details.w1?.status).toBe('loading');
       expect(h.store.getState().posts).toEqual({});
@@ -737,7 +789,7 @@ describe('wall store', () => {
       h.answer('mine', 1, { posts: [], nextCursor: null });
       h.answer('post', 1, { post: post(1), comments: [], viewer: VIEWER });
       await flush();
-      expect(h.store.getState().lists.latest).toMatchObject({ status: 'ready', ids: ['w1'] });
+      expect(h.store.getState().lists[LATEST]).toMatchObject({ status: 'ready', ids: ['w1'] });
       expect(h.store.getState().lists.mine).toMatchObject({ status: 'ready', ids: [] });
       expect(h.store.getState().details.w1).toMatchObject({ status: 'ready', comments: [] });
       expect(h.store.getState().posts.w1?.canModerate).toBe(false);
@@ -755,7 +807,7 @@ describe('wall store', () => {
       await openLatest(h, [post(3)], { nextCursor: 'c1' });
       h.answer('feed', 1, { pinned: [], posts: [post(2, { canModerate: true })], nextCursor: null, viewer: VIEWER });
       await flush();
-      expect(h.store.getState().lists.latest).toMatchObject({ ids: ['w3'], nextCursor: 'c1', more: 'idle' });
+      expect(h.store.getState().lists[LATEST]).toMatchObject({ ids: ['w3'], nextCursor: 'c1', more: 'idle' });
       expect(h.store.getState().posts.w2).toBeUndefined();
       stop();
     });
@@ -833,10 +885,10 @@ describe('wall store', () => {
       const deleting = h.store.getState().deletePost('w2');
       expect(h.store.getState().deleting.w2).toBe(true);
       await vi.advanceTimersByTimeAsync(WALL_DELETE_FADE_MS);
-      expect(h.store.getState().lists.latest?.ids).toEqual(['w3', 'w1']);
+      expect(h.store.getState().lists[LATEST]?.ids).toEqual(['w3', 'w1']);
       h.fail('remove', 0, apiError(500, 'internal', '出错了，请稍后再试'));
       expect(await deleting).toBe(false);
-      expect(h.store.getState().lists.latest?.ids).toEqual(['w3', 'w2', 'w1']);
+      expect(h.store.getState().lists[LATEST]?.ids).toEqual(['w3', 'w2', 'w1']);
       expect(h.store.getState().deleting.w2).toBeUndefined();
     });
 
@@ -850,7 +902,7 @@ describe('wall store', () => {
       expect(await deleting).toBe(true);
       h.answer('feed', 1, feed([post(2), post(1)]));
       await flush();
-      expect(h.store.getState().lists.latest?.ids).toEqual(['w1']);
+      expect(h.store.getState().lists[LATEST]?.ids).toEqual(['w1']);
     });
   });
 
@@ -863,13 +915,474 @@ describe('wall store', () => {
       h.fail('create', 0, new TypeError('Failed to fetch'));
       expect((await first).status).toBe('failed');
       const second = h.store.getState().publish();
-      expect(h.calls.create.map((call) => call.args[0])).toEqual([
-        { clientId: 'cli_00000001', body: '喜欢你', to: '图书馆 三楼的你', theme: 'sage' },
-        { clientId: 'cli_00000001', body: '喜欢你', to: '图书馆 三楼的你', theme: 'sage' },
-      ]);
-      h.answer('create', 1, { post: post(9, { isMine: true, status: 'pending', holdReason: 'contact' }) });
+      const body = { clientId: 'cli_00000001', category: 'crush', kind: 'confess', anonymous: true, body: '喜欢你', to: '图书馆 三楼的你', theme: 'sage' };
+      expect(h.calls.create.map((call) => call.args[0])).toEqual([body, body]);
+      h.answer('create', 1, { post: post(9, { isMine: true, status: 'pending', holds: ['contact'] }) });
       expect(await second).toMatchObject({ status: 'pending' });
       expect(h.store.getState().draft).toBeNull();
+    });
+  });
+
+  describe('search', () => {
+    const found = (posts: WallPost[], extra: Partial<WallSearchResponse> = {}): WallSearchResponse => ({ posts, nextCursor: null, viewer: VIEWER, ...extra });
+
+    it('asks nothing below two characters, sends the cleaned words, and clears the results when they get short again', async () => {
+      const h = harness();
+      await h.store.getState().search(' 台 ', null);
+      expect(h.calls.search).toHaveLength(0);
+      expect(h.store.getState().lists.search).toBeUndefined();
+      void h.store.getState().search('  台灯\n 二手 ', null);
+      expect(h.calls.search[0]?.args).toEqual(['台灯 二手', null, null]);
+      expect(h.store.getState().lists.search?.status).toBe('loading');
+      h.answer('search', 0, found([post(2), post(1)], { nextCursor: 's1' }));
+      await flush();
+      expect(h.store.getState().searchQuery).toEqual({ q: '台灯 二手', category: null });
+      expect(h.store.getState().lists.search).toMatchObject({ ids: ['w2', 'w1'], nextCursor: 's1', status: 'ready' });
+      expect(h.store.getState().mediaToken).toBe('tok_media');
+      await h.store.getState().search('台', null);
+      expect(h.store.getState().searchQuery).toBeNull();
+      expect(h.store.getState().lists.search).toBeUndefined();
+      expect(h.calls.search).toHaveLength(1);
+    });
+
+    it('cuts the words at forty characters', () => {
+      const h = harness();
+      void h.store.getState().search('图'.repeat(50), 'ask');
+      expect(h.calls.search[0]?.args).toEqual(['图'.repeat(40), 'ask', null]);
+    });
+
+    it('answers the same search from what is shown, and pages it', async () => {
+      const h = harness();
+      void h.store.getState().search('台灯', 'market');
+      h.answer('search', 0, found([post(3)], { nextCursor: 's1' }));
+      await flush();
+      void h.store.getState().search('台灯', 'market');
+      expect(h.calls.search).toHaveLength(1);
+      void h.store.getState().loadMore('search');
+      expect(h.calls.search[1]?.args).toEqual(['台灯', 'market', 's1']);
+      h.answer('search', 1, found([post(2)]));
+      await flush();
+      expect(h.store.getState().lists.search).toMatchObject({ ids: ['w3', 'w2'], nextCursor: null });
+    });
+
+    it('starts new words from nothing and drops what the old search still had on its way', async () => {
+      const h = harness();
+      void h.store.getState().search('台灯', null);
+      h.answer('search', 0, found([post(3)], { nextCursor: 's1' }));
+      await flush();
+      void h.store.getState().loadMore('search');
+      void h.store.getState().search('台灯', 'market');
+      expect(h.store.getState().lists.search).toMatchObject({ ids: [], status: 'loading' });
+      expect(h.calls.search[2]?.args).toEqual(['台灯', 'market', null]);
+      h.answer('search', 1, found([post(2)]));
+      await flush();
+      expect(h.store.getState().lists.search?.ids).toEqual([]);
+      void h.store.getState().search('二手书', null);
+      h.answer('search', 2, found([post(5)]));
+      await flush();
+      expect(h.store.getState().lists.search?.ids).toEqual([]);
+      h.answer('search', 3, found([post(4)]));
+      await flush();
+      expect(h.store.getState().lists.search?.ids).toEqual(['w4']);
+      expect(h.store.getState().searchQuery).toEqual({ q: '二手书', category: null });
+    });
+
+    it('keeps the words through a role change and asks again for the new role', async () => {
+      const h = harness();
+      void h.store.getState().search('台灯', null);
+      h.answer('search', 0, found([post(3)]));
+      await flush();
+      h.store.getState().resetView();
+      expect(h.store.getState().lists.search).toBeUndefined();
+      expect(h.store.getState().searchQuery).toEqual({ q: '台灯', category: null });
+      void h.store.getState().search('台灯', null);
+      expect(h.calls.search).toHaveLength(2);
+    });
+  });
+
+  describe('feeds by category', () => {
+    it('asks for a chip and the open switch, and keeps each list apart', async () => {
+      const h = harness();
+      const key = wallFeedKey({ sort: 'latest', category: 'market', open: true });
+      void h.store.getState().loadList(key);
+      expect(h.calls.feed[0]?.args).toEqual(['latest', null, { category: 'market', open: true }]);
+      h.answer('feed', 0, feed([sell(2)], { pinned: [sell(9, { pinned: true })], nextCursor: 'm1' }));
+      await flush();
+      void h.store.getState().loadMore(key);
+      expect(h.calls.feed[1]?.args).toEqual(['latest', 'm1', { category: 'market', open: true }]);
+      h.answer('feed', 1, feed([sell(1)]));
+      await flush();
+      expect(h.store.getState().lists[key]).toMatchObject({ pinned: ['w9'], ids: ['w2', 'w1'] });
+      expect(h.store.getState().lists[LATEST]).toBeUndefined();
+    });
+
+    it('takes no pinned posts from 热门', async () => {
+      const h = harness();
+      void h.store.getState().loadList('hot');
+      h.answer('feed', 0, feed([post(2)], { pinned: [post(9, { pinned: true })] }));
+      await flush();
+      expect(h.store.getState().lists[HOT]).toMatchObject({ pinned: [], ids: ['w2'] });
+    });
+  });
+
+  describe('标记完成 and 擦亮', () => {
+    const OPEN = wallFeedKey({ sort: 'latest', category: 'market', open: true });
+
+    async function openListing(h: ReturnType<typeof harness>, posts: WallPost[]) {
+      void h.store.getState().loadList(OPEN, 'refresh');
+      h.answer('feed', h.calls.feed.length - 1, feed(posts));
+      await flush();
+    }
+
+    it('marks a listing done with the server copy, once at a time, and says what it became', async () => {
+      const h = harness();
+      await openListing(h, [sell(2, mineOf), sell(1, mineOf)]);
+      const resolving = h.store.getState().resolvePost('w2', true);
+      expect(await h.store.getState().resolvePost('w2', true)).toBe(false);
+      expect(h.calls.resolve.map((call) => call.args)).toEqual([['w2', true]]);
+      h.answer('resolve', 0, { post: sell(2, { ...mineOf, state: 'resolved', resolvedAt: at(30) }) });
+      expect(await resolving).toBe(true);
+      expect(h.store.getState().posts.w2?.state).toBe('resolved');
+      expect(h.store.getState().lists[OPEN]?.ids).toEqual(['w1']);
+      expect(h.toasts).toEqual(['已标记为已出']);
+      const reopening = h.store.getState().resolvePost('w2', false);
+      h.answer('resolve', 1, { post: sell(2, mineOf) });
+      expect(await reopening).toBe(true);
+      expect(h.store.getState().lists[OPEN]?.ids).toEqual(['w2', 'w1']);
+      expect(h.toasts[1]).toBe('已重新开放');
+    });
+
+    it('says what a listing became in English as the label reads, not lowercased', async () => {
+      useLocaleStore.setState({ locale: 'en' });
+      try {
+        const h = harness();
+        const wanted = (n: number, extra: Partial<WallPost> = {}) => sell(n, { kind: 'buy', ...mineOf, ...extra });
+        await openListing(h, [wanted(2)]);
+        const resolving = h.store.getState().resolvePost('w2', true);
+        h.answer('resolve', 0, { post: wanted(2, { state: 'resolved', resolvedAt: at(30) }) });
+        await resolving;
+        expect(h.toasts).toEqual(['Marked: Got it']);
+      } finally {
+        useLocaleStore.setState({ locale: 'zh' });
+      }
+    });
+
+    it('keeps the change over a page that left before it', async () => {
+      const h = harness();
+      await openListing(h, [sell(2, mineOf), sell(1, mineOf)]);
+      void h.store.getState().loadList(OPEN, 'refresh');
+      const resolving = h.store.getState().resolvePost('w2', true);
+      h.answer('resolve', 0, { post: sell(2, { ...mineOf, state: 'resolved', resolvedAt: at(30) }) });
+      await resolving;
+      h.answer('feed', 1, feed([sell(2, mineOf), sell(1, mineOf)]));
+      await flush();
+      expect(h.store.getState().posts.w2?.state).toBe('resolved');
+      expect(h.store.getState().lists[OPEN]?.ids).toEqual(['w1']);
+    });
+
+    it('bumps a listing to the top of 最新', async () => {
+      const h = harness();
+      await openListing(h, [sell(3), sell(2), sell(1, { ...mineOf, canBump: true })]);
+      const bumping = h.store.getState().bumpPost('w1');
+      expect(h.calls.bump[0]?.args).toEqual(['w1']);
+      h.answer('bump', 0, { post: sell(1, { ...mineOf, bumpedAt: at(40), canBump: false, bumpAvailableAt: at(40 + 7 * 24 * 60) }) });
+      expect(await bumping).toBe(true);
+      expect(h.store.getState().lists[OPEN]?.ids).toEqual(['w1', 'w3', 'w2']);
+      expect(h.store.getState().posts.w1?.canBump).toBe(false);
+      expect(h.toasts).toEqual(['已擦亮']);
+    });
+
+    it('says why a bump was refused, and takes a post the server no longer has off the lists', async () => {
+      const h = harness();
+      await openListing(h, [sell(2, mineOf), sell(1, mineOf)]);
+      const early = h.store.getState().bumpPost('w1');
+      h.fail('bump', 0, apiError(409, 'wall_bump_early', '每 7 天只能擦亮一次'));
+      expect(await early).toBe(false);
+      expect(h.toasts).toEqual(['每 7 天只能擦亮一次']);
+      expect(h.store.getState().lists[OPEN]?.ids).toEqual(['w2', 'w1']);
+      const gone = h.store.getState().resolvePost('w2', true);
+      h.fail('resolve', 0, apiError(404, 'wall_post_not_found', '这条帖子不存在或已被隐藏'));
+      expect(await gone).toBe(false);
+      expect(h.store.getState().lists[OPEN]?.ids).toEqual(['w1']);
+    });
+  });
+
+  describe('comment voice by category', () => {
+    it('signs by default under a listing, lets the viewer choose 匿名 for one comment, then goes back to the default', async () => {
+      const h = harness();
+      await openDetail(h, sell(1));
+      h.store.getState().sendComment({ postId: 'w1', text: '还在吗', replyToCommentId: null });
+      expect(h.store.getState().pendingComments.w1?.[0]).toMatchObject({ anonymous: false, voice: { kind: 'signed', person: ME } });
+      expect(h.calls.comment[0]?.args[1]).toMatchObject({ anonymous: false });
+      h.store.getState().setSigned('w1', false);
+      h.store.getState().sendComment({ postId: 'w1', text: '我想要', replyToCommentId: null });
+      expect(h.calls.comment[1]?.args[1]).toMatchObject({ anonymous: true });
+      expect(h.store.getState().signed.w1).toBeUndefined();
+      h.store.getState().sendComment({ postId: 'w1', text: '再问一下', replyToCommentId: null });
+      expect(h.calls.comment[2]?.args[1]).toMatchObject({ anonymous: false });
+    });
+
+    it('replies signed and marked 楼主 under the viewer’s own signed post', async () => {
+      const h = harness();
+      await openDetail(h, sell(1, mineOf));
+      h.store.getState().setSigned('w1', false);
+      h.store.getState().sendComment({ postId: 'w1', text: '还在', replyToCommentId: null });
+      expect(h.store.getState().pendingComments.w1?.[0]).toMatchObject({ anonymous: false, voice: { kind: 'signed', person: ME, op: true } });
+      expect(h.calls.comment[0]?.args[1]).toMatchObject({ anonymous: false });
+    });
+  });
+
+  describe('drafts', () => {
+    const PHOTO: WallMedia = { key: `wall/${'a'.repeat(32)}.jpg`, previewKey: `wall/${'b'.repeat(32)}.jpg`, width: 800, height: 600 };
+    const photo = (id: string, extra: Partial<WallDraftMedia> = {}): WallDraftMedia => ({ id, localUrl: `blob:${id}`, status: 'uploading', progress: 0, media: null, failure: null, ...extra });
+
+    it('starts in a category with its first kind and identity, and follows a category change', () => {
+      const h = harness();
+      h.store.getState().startDraft('market');
+      expect(h.store.getState().draft).toMatchObject({ clientId: 'cli_00000001', category: 'market', kind: 'sell', anonymous: false });
+      h.store.getState().updateDraft({ category: 'vent' });
+      expect(h.store.getState().draft).toMatchObject({ category: 'vent', kind: 'vent', anonymous: true });
+      h.store.getState().updateDraft({ category: 'ask', anonymous: false });
+      expect(h.store.getState().draft).toMatchObject({ category: 'ask', kind: 'question', anonymous: false });
+      h.store.getState().updateDraft({ kind: 'sell' });
+      expect(h.store.getState().draft?.kind).toBe('question');
+      expect(h.store.getState().draft?.clientId).toBe('cli_00000001');
+    });
+
+    it('tracks photos, lets go of their thumbnails when they leave, and waits for uploads before sending', async () => {
+      const h = harness();
+      h.store.getState().startDraft('market');
+      h.store.getState().updateDraft({ title: '台灯', details: { price: '40', area: 'utm' } });
+      h.store.getState().addDraftMedia(photo('p1'));
+      h.store.getState().addDraftMedia(photo('p2'));
+      h.store.getState().addDraftMedia(photo('p1'));
+      expect(h.store.getState().draft?.media.map((item) => item.id)).toEqual(['p1', 'p2']);
+      expect(await h.store.getState().publish()).toMatchObject({ status: 'failed', code: 'wall_uploads_pending' });
+      expect(h.calls.create).toHaveLength(0);
+      h.store.getState().updateDraftMedia('p1', { status: 'done', progress: 1, media: PHOTO });
+      h.store.getState().removeDraftMedia('p2');
+      expect(h.deps.revokeUrl).toHaveBeenCalledWith('blob:p2');
+      void h.store.getState().publish();
+      expect(h.calls.create[0]?.args[0]).toEqual({
+        clientId: 'cli_00000001',
+        category: 'market',
+        kind: 'sell',
+        anonymous: false,
+        body: '',
+        title: '台灯',
+        details: { price: 40, area: 'utm' },
+        media: [PHOTO],
+      });
+      h.answer('create', 0, { post: sell(9, { isMine: true, status: 'published', clientId: 'cli_00000001' }) });
+      await flush();
+      expect(h.store.getState().draft).toBeNull();
+      expect(h.deps.revokeUrl).toHaveBeenCalledWith('blob:p1');
+    });
+
+    it('says which field is missing before sending', async () => {
+      const h = harness();
+      h.store.getState().startDraft('market');
+      h.store.getState().updateDraft({ title: '台灯', details: { area: 'utm' } });
+      expect(await h.store.getState().publish()).toEqual({ status: 'failed', message: '请填写价格', code: 'wall_details_invalid' });
+    });
+
+    it('names a field the way its row does, and says an end date must come after the move-in date', async () => {
+      const h = harness();
+      h.store.getState().startDraft('market');
+      h.store.getState().updateDraft({ kind: 'buy', title: '想收台灯', details: { price: '四十', area: 'utm' } });
+      expect(await h.store.getState().publish()).toMatchObject({ status: 'failed', message: '预算填写不正确' });
+      h.store.getState().startDraft('housing');
+      h.store.getState().updateDraft({ kind: 'sublet', title: '暑假转租', details: { rent: '850', area: 'erin_mills', room: 'master', start: '2027-05-01', end: '2027-04-01' } });
+      expect(await h.store.getState().publish()).toMatchObject({ status: 'failed', message: '结束日期要晚于起租日期' });
+      expect(h.calls.create).toHaveLength(0);
+    });
+
+    it('waits for photos still uploading, and says so', async () => {
+      const h = harness();
+      h.store.getState().startDraft('lost');
+      h.store.getState().updateDraft({ title: '丢了学生卡', details: { place: '图书馆', date: '2026-11-30' } });
+      h.store.getState().addDraftMedia(photo('p1'));
+      expect(await h.store.getState().publish()).toMatchObject({ status: 'failed', message: '图片还在上传，请稍候', code: 'wall_uploads_pending' });
+    });
+
+    describe('identity through a category switch (WEB-01)', () => {
+      it('keeps an anonymous draft anonymous, even into 失物, whose default is signed', () => {
+        const h = harness();
+        h.store.getState().startDraft('ask');
+        expect(h.store.getState().draft?.anonymous).toBe(true);
+        h.store.getState().updateDraft({ body: '学生卡丢了', category: 'lost' });
+        expect(h.store.getState().draft).toMatchObject({ category: 'lost', anonymous: true, body: '学生卡丢了' });
+        h.store.getState().updateDraft({ category: 'vent' });
+        expect(h.store.getState().draft?.anonymous).toBe(true);
+      });
+
+      it('signs a draft only where the category must be signed', () => {
+        const h = harness();
+        h.store.getState().startDraft('vent');
+        h.store.getState().updateDraft({ category: 'market' });
+        expect(h.store.getState().draft).toMatchObject({ category: 'market', anonymous: false });
+      });
+
+      it('gives an unconfirmed signed draft the new category’s default', () => {
+        const h = harness();
+        h.store.getState().startDraft('lost');
+        expect(h.store.getState().draft?.anonymous).toBe(false);
+        h.store.getState().updateDraft({ category: 'crush' });
+        expect(h.store.getState().draft?.anonymous).toBe(true);
+        h.store.getState().startDraft('market');
+        h.store.getState().updateDraft({ category: 'lost' });
+        expect(h.store.getState().draft?.anonymous).toBe(false);
+        expect(h.store.getState().draft?.signedConfirmed).toBeUndefined();
+      });
+
+      it('keeps 实名 the member chose and confirmed in this draft, and only in this draft', () => {
+        const h = harness();
+        h.store.getState().startDraft('ask');
+        h.store.getState().updateDraft({ anonymous: false });
+        expect(h.store.getState().draft).toMatchObject({ anonymous: false, signedConfirmed: true });
+        h.store.getState().updateDraft({ category: 'vent' });
+        expect(h.store.getState().draft).toMatchObject({ category: 'vent', anonymous: false });
+        h.store.getState().startDraft('ask');
+        expect(h.store.getState().draft?.signedConfirmed).toBeUndefined();
+        h.store.getState().updateDraft({ category: 'lost' });
+        h.store.getState().updateDraft({ anonymous: false });
+        // 实名 in 失物 needs no confirm, so it does not count as one.
+        // 失物的「实名」不需要确认，因此不算确认过。
+        expect(h.store.getState().draft?.signedConfirmed).toBeUndefined();
+        h.store.getState().updateDraft({ category: 'crush' });
+        expect(h.store.getState().draft?.anonymous).toBe(true);
+      });
+
+      it('lets the caller say the identity, which the switch then keeps', () => {
+        const h = harness();
+        h.store.getState().startDraft('ask');
+        h.store.getState().updateDraft({ category: 'lost', anonymous: false });
+        expect(h.store.getState().draft?.anonymous).toBe(false);
+      });
+
+      it('agrees with the rule for every pair of categories', () => {
+        expect(wallSwitchedIdentity({ anonymous: true }, 'housing')).toBe(false);
+        expect(wallSwitchedIdentity({ anonymous: true }, 'lost')).toBe(true);
+        expect(wallSwitchedIdentity({ anonymous: false }, 'lost')).toBe(false);
+        expect(wallSwitchedIdentity({ anonymous: false }, 'ask')).toBe(true);
+        expect(wallSwitchedIdentity({ anonymous: false, signedConfirmed: true }, 'ask')).toBe(false);
+      });
+    });
+
+    it('lets go of every thumbnail when the draft is cleared', () => {
+      const h = harness();
+      h.store.getState().startDraft('lost');
+      h.store.getState().addDraftMedia(photo('p1'));
+      h.store.getState().clearDraft();
+      expect(h.store.getState().draft).toBeNull();
+      expect(h.deps.revokeUrl).toHaveBeenCalledWith('blob:p1');
+    });
+
+    it('hands a photo to the upload with its progress and cancel', async () => {
+      const h = harness();
+      const file = new Blob(['x'], { type: 'image/jpeg' });
+      const controller = new AbortController();
+      const onProgress = vi.fn();
+      const uploading = h.store.getState().uploadImage(file, { signal: controller.signal, onProgress });
+      expect(h.calls.upload[0]?.args).toEqual([file, { signal: controller.signal, onProgress }]);
+      h.answer('upload', 0, { key: PHOTO.key, width: 800, height: 600 });
+      expect(await uploading).toEqual({ key: PHOTO.key, width: 800, height: 600 });
+    });
+  });
+
+  describe('media token renewal (WEB-02)', () => {
+    /** A token as the API signs it: base64url(JSON payload).signature, exp in ms. */
+    /** 与接口签发的格式相同的令牌：base64url(JSON 负载).签名，exp 为毫秒。 */
+    const token = (exp: number, tag = 'x') => `${Buffer.from(JSON.stringify({ kind: 'member', member: 'mem_me', exp, tag })).toString('base64url')}.sig`;
+    const now = () => Date.now();
+    const withPhoto = (n: number, extra: Partial<WallMedia> = {}): WallPost =>
+      post(n, { media: [{ key: `wall/${'c'.repeat(32)}.jpg`, previewKey: `wall/${'d'.repeat(32)}.jpg`, width: 800, height: 600, ...extra }] });
+
+    it('takes 我的帖子’s own media token, with no load of the wall for one', async () => {
+      const h = harness();
+      void h.store.getState().loadList('mine');
+      h.answer('mine', 0, { posts: [sell(1, mineOf)], nextCursor: null, mediaToken: 'tok_mine' });
+      await flush();
+      expect(h.store.getState().mediaToken).toBe('tok_mine');
+      expect(h.calls.feed).toHaveLength(0);
+    });
+
+    it('asks for nothing while the token is good for a while yet', async () => {
+      const h = harness();
+      await openLatest(h, [withPhoto(1)], { viewer: { ...VIEWER, mediaToken: token(now() + 6 * 3_600_000) } });
+      await h.store.getState().renewMediaToken();
+      expect(h.calls.mine).toHaveLength(0);
+    });
+
+    it('renews a token about to run out, with the fresh photos of posts already shown', async () => {
+      const h = harness();
+      const own = sell(2, { ...mineOf, status: 'pending', media: [{ key: `wall/${'e'.repeat(32)}.jpg`, previewKey: `wall/${'f'.repeat(32)}.jpg`, width: 1, height: 1, token: 'own_old' }] });
+      await openLatest(h, [withPhoto(1)], { viewer: { ...VIEWER, mediaToken: token(now() + 5 * 60_000) } });
+      void h.store.getState().loadList('mine');
+      h.answer('mine', 0, { posts: [own], nextCursor: null, mediaToken: token(now() + 5 * 60_000) });
+      await flush();
+      h.store.getState().toggleLike('w1');
+      const likeCount = h.like('w1').likeCount;
+      const renewing = h.store.getState().renewMediaToken();
+      expect(h.store.getState().renewMediaToken()).toBe(renewing);
+      expect(h.calls.mine).toHaveLength(2);
+      const fresh = token(now() + 30 * 3_600_000, 'new');
+      h.answer('mine', 1, { posts: [{ ...own, media: [{ ...own.media[0]!, token: 'own_new' }], likeCount: 99 }], nextCursor: null, mediaToken: fresh });
+      await renewing;
+      expect(h.store.getState().mediaToken).toBe(fresh);
+      expect(h.store.getState().posts.w2?.media[0]?.token).toBe('own_new');
+      // Only the photos move.
+      // 只有照片改变。
+      expect(h.store.getState().posts.w2?.likeCount).toBe(own.likeCount);
+      expect(h.like('w1').likeCount).toBe(likeCount);
+    });
+
+    it('renews a missing token only when photos are shown and nothing on its way brings one', async () => {
+      const h = harness();
+      await h.store.getState().renewMediaToken();
+      expect(h.calls.mine).toHaveLength(0);
+      await openLatest(h, [withPhoto(1)], { viewer: { ...VIEWER, mediaToken: '' } });
+      expect(h.store.getState().mediaToken).toBeNull();
+      void h.store.getState().loadDetail('w1');
+      void h.store.getState().renewMediaToken();
+      expect(h.calls.mine).toHaveLength(0);
+      h.answer('post', 0, { post: withPhoto(1), comments: [], viewer: { ...VIEWER, mediaToken: '' } });
+      await flush();
+      void h.store.getState().renewMediaToken();
+      expect(h.calls.mine).toHaveLength(1);
+    });
+
+    it('renews after an image failed at most once a minute, so a photo that is gone cannot loop', async () => {
+      const h = harness();
+      await openLatest(h, [withPhoto(1)], { viewer: { ...VIEWER, mediaToken: token(now() + 6 * 3_600_000) } });
+      void h.store.getState().renewMediaToken({ force: true });
+      h.answer('mine', 0, { posts: [], nextCursor: null, mediaToken: 'tok_2' });
+      await flush();
+      expect(h.store.getState().mediaToken).toBe('tok_2');
+      await h.store.getState().renewMediaToken({ force: true });
+      expect(h.calls.mine).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      void h.store.getState().renewMediaToken({ force: true });
+      expect(h.calls.mine).toHaveLength(2);
+    });
+
+    it('drops a renewal that answers after a sign-out or a role change, and forgets the old role’s token', async () => {
+      const self = { id: 'mem_me', displayName: '我的真名', role: 'president', avatarKey: null } as MemberSelf;
+      useSessionStore.setState({ token: 'tok', member: self, mediaToken: null });
+      const h = harness();
+      const stop = bindWallToSession(h.store);
+      try {
+        await openLatest(h, [withPhoto(1)], { viewer: { ...VIEWER, canModerate: true, mediaToken: 'tok_moderator' } });
+        void h.store.getState().renewMediaToken({ force: true });
+        useSessionStore.setState({ member: { ...self, role: 'student' } });
+        expect(h.store.getState().mediaToken).toBeNull();
+        h.answer('mine', 0, { posts: [], nextCursor: null, mediaToken: 'tok_moderator_2' });
+        await flush();
+        expect(h.store.getState().mediaToken).toBeNull();
+      } finally {
+        stop();
+        useSessionStore.setState({ token: null, member: null, mediaToken: null });
+      }
     });
   });
 

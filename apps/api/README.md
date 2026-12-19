@@ -148,6 +148,25 @@ npm run migrate:remote
 npm run deploy
 ```
 
+### 表白墙 v2 (migrations 0021 and 0022)
+
+Between the migration and the deploy, the old Worker keeps running on the new schema. Posts it publishes or approves
+in that window get no feed time, so they would never show in 最新 or search, and posts it holds get no review reason.
+Migration 0022 repeats 0021's backfill for those rows, so it has to run once more after the new Worker is live.
+`migrations apply` applies 0021 and 0022 together (0022 finds nothing to do yet) and never applies a file twice, so
+the second run of 0022 goes through `d1 execute`. It only fills in what is missing and is safe to run any number of
+times. Deploy the web build last, once the API answers with the v2 shapes:
+迁移与部署之间，旧 Worker 仍在新的表结构上运行。它在这段时间里发布或通过审核的帖子没有排序时间，因此永远不会出现在「最新」和搜索中；
+它留待审核的帖子也没有审核原因。迁移 0022 会对这些行重做 0021 的回填，因此必须在新 Worker 上线后再执行一次。`migrations apply` 会把
+0021 和 0022 一起执行（此时 0022 没有可做的事），且同一个文件不会执行两次，所以第二次执行 0022 要用 `d1 execute`。它只补齐缺少的内容，
+执行多少次都安全。网页最后部署，等接口已经返回 v2 的数据格式之后：
+
+1. `npm run migrate:remote` applies 0021 (and 0022). 执行 0021（以及 0022）。
+2. `npm run deploy` deploys the v2 API. 部署 v2 接口。
+3. `npx wrangler d1 execute utmmsc --remote --file migrations/0022_wall_v2_backfill.sql` runs 0022 again, after the
+   deploy. 部署之后再执行一次 0022。
+4. Deploy the web build (apps/web). 部署网页（apps/web）。
+
 ## First deployment
 
 ```bash

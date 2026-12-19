@@ -49,13 +49,14 @@ export const MomentNoticesPage = page(() => import('../features/moments/pages/Mo
 export const MemberMomentsPage = page(() => import('../features/moments/pages/MemberMomentsPage'), (m) => m.MemberMomentsPage);
 export const MomentSettingsPage = page(() => import('../features/moments/pages/MomentSettingsPage'), (m) => m.MomentSettingsPage);
 
-/** 表白墙 under 发现: the wall, 写表白, 我的表白, 消息 and one confession. */
-/** 「发现」下的表白墙：墙、写表白、我的表白、消息和单条表白。 */
+/** 表白墙 under 发现: the wall, 发帖, 我的帖子, 消息, one post and search. */
+/** 「发现」下的表白墙：墙、发帖、我的帖子、消息、单条帖子和搜索。 */
 export const WallPage = page(loadWall, (m) => m.WallPage);
 export const WallComposerPage = page(() => import('../features/wall/pages/WallComposerPage'), (m) => m.WallComposerPage);
 export const WallMinePage = page(() => import('../features/wall/pages/WallMinePage'), (m) => m.WallMinePage);
 export const WallNoticesPage = page(() => import('../features/wall/pages/WallNoticesPage'), (m) => m.WallNoticesPage);
 export const WallDetailPage = page(() => import('../features/wall/pages/WallDetailPage'), (m) => m.WallDetailPage);
+export const WallSearchPage = page(() => import('../features/wall/pages/WallSearchPage'), (m) => m.WallSearchPage);
 
 export const MemberPage = page(() => import('../features/directory/pages/MemberPage'), (m) => m.MemberPage);
 export const MiniappsPage = page(loadMiniapps, (m) => m.MiniappsPage);

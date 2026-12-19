@@ -1,22 +1,36 @@
 import {
+  WALL_CATEGORY_SPECS,
+  WALL_SEARCH_MAX,
+  WALL_SEARCH_MIN,
+  defaultWallKind,
   findWallContacts,
+  isWallKindOf,
   normalizeWallText,
   roleTitle,
+  wallDefaultAnonymous,
+  wallLine,
+  wallResolvedLabel,
+  wallTextLength,
   type CreateWallReportBody,
   type MemberSelf,
+  type WallCategory,
   type WallComment,
   type WallModeration,
   type WallMuteBody,
   type WallPerson,
   type WallPost,
+  type WallPostUpdatedResponse,
+  type WallSort,
+  type WallUploadResponse,
   type WallViewer,
 } from '@utmmsc/shared';
 import { useMemo } from 'react';
 import { create } from 'zustand';
 import { holdAppUpdate } from '../../../app/pwa';
 import { ApiClientError, localizedMessage } from '../../../shared/api/errors';
-import { WALL_ERROR_TEXT } from '../../../shared/api/errors/wall';
+import { WALL_ERROR_TEXT, wallFieldErrorText } from '../../../shared/api/errors/wall';
 import { tr } from '../../../shared/i18n/locale';
+import { MEDIA_REFRESH_LEAD_MS, MEDIA_REFRESH_MIN_MS, mediaTokenExpiry } from '../../../shared/media/mediaToken';
 import { useSessionStore } from '../../../shared/session/store';
 import { toast } from '../../../shared/ui/toast';
 import { announce } from '../../moments/announce';
@@ -27,19 +41,28 @@ import {
   emptyWallList,
   initialWallState,
   newWallClientId,
+  newWallDraft,
+  wallFeedQueryOf,
+  wallDraftDetails,
+  wallListKey,
+  wallPostBody,
   type LocalWallComment,
   type WallCommentView,
   type WallDraft,
+  type WallDraftMedia,
+  type WallDraftProblem,
   type WallList,
   type WallListKey,
   type WallState,
 } from '../model';
+import type { WallUploadOptions } from '../upload';
 import { useWallBadge } from './badgeStore';
 import {
   addPendingComment,
   appendPage,
   applyDetail,
   applyFirstPage,
+  applyPostUpdate,
   commentViews,
   commentsSigned,
   confirmComment,
@@ -71,6 +94,7 @@ import {
   tapLike,
   updatePendingComment,
   wakeLikes,
+  withRenewedMedia,
   type WallPage,
 } from './wallModel';
 
@@ -89,9 +113,13 @@ export const WALL_LIKE_RETRY_BASE_MS = 1_000;
 export type WallStoreApi = Pick<
   WallApi,
   | 'feed'
+  | 'search'
   | 'mine'
   | 'post'
   | 'create'
+  | 'resolve'
+  | 'bump'
+  | 'upload'
   | 'remove'
   | 'like'
   | 'comment'
@@ -128,10 +156,16 @@ export interface WallStoreDeps {
   holdUpdate(): () => void;
   toast(text: string): void;
   announce(text: string): void;
+  /**
+   * Lets go of a draft photo's local thumbnail (URL.revokeObjectURL); called when the photo leaves the draft, the
+   * draft is cleared or published, or the member signs out. Optional, for tests.
+   * 释放草稿照片的本地缩略图（URL.revokeObjectURL）；照片离开草稿、草稿被清除或发布、成员退出登录时调用。可选，便于测试。
+   */
+  revokeUrl?(url: string): void;
 }
 
-/** What 发布 led to: on the wall (open the post), waiting for review (open 我的表白), or refused. */
-/** 「发布」的结果：已上墙（打开帖子）、等待审核（打开「我的表白」），或被拒绝。 */
+/** What 发布 led to: on the wall (open the post), waiting for review (open 我的帖子), or refused. */
+/** 「发布」的结果：已上墙（打开帖子）、等待审核（打开「我的帖子」），或被拒绝。 */
 export type WallPublishOutcome =
   | { status: 'published'; post: WallPost }
   | { status: 'pending'; post: WallPost }
@@ -148,18 +182,76 @@ export interface SendWallCommentInput {
 export interface WallActions {
   /** auto: only when never loaded or older than WALL_REOPEN_REFRESH_MS; refresh: always (pull to refresh, 重试). */
   /** auto：只在从未加载或超过 WALL_REOPEN_REFRESH_MS 时加载；refresh：总是加载（下拉刷新、重试）。 */
-  loadList(key: WallListKey, mode?: 'auto' | 'refresh'): Promise<void>;
-  loadMore(key: WallListKey): Promise<void>;
+  loadList(key: WallListKey | WallSort, mode?: 'auto' | 'refresh'): Promise<void>;
+  loadMore(key: WallListKey | WallSort): Promise<void>;
+  /**
+   * Shows the search results for `q` (put through wallLine and cut at WALL_SEARCH_MAX) in one category or all, in
+   * the 'search' list. Below WALL_SEARCH_MIN code points nothing is asked and the results are cleared. The same
+   * search again is answered from what is shown unless `mode` is refresh.
+   * 在 'search' 列表中显示 `q`（经 wallLine 处理，并截断到 WALL_SEARCH_MAX）在某个分类或全部分类中的搜索结果。少于 WALL_SEARCH_MIN 个字时
+   * 不发请求，并清除结果。再次进行同样的搜索时直接使用已显示的结果，除非 `mode` 为 refresh。
+   */
+  search(q: string, category: WallCategory | null, mode?: 'auto' | 'refresh'): Promise<void>;
   loadDetail(postId: string, mode?: 'auto' | 'refresh'): Promise<void>;
-  updateDraft(patch: Partial<Omit<WallDraft, 'clientId'>>): void;
+  /**
+   * A fresh draft in the category, replacing any other (its photos are let go): the category's first kind, its
+   * default identity, nothing written.
+   * 在该分类中新建草稿并替换原有草稿（原有的照片会被释放）：分类的第一个小类、默认身份、尚未填写任何内容。
+   */
+  startDraft(category: WallCategory): void;
+  /**
+   * Writes into the draft, starting one in 表白 when there is none. A new category without a kind takes its first
+   * kind; a kind the category does not have becomes its first. A new category without an identity keeps the draft's
+   * where it can (wallSwitchedIdentity): a switch never signs an anonymous draft except into a signed-only category,
+   * and 实名 carries into an anonymous-by-default category only once the member confirmed it in this draft. Choosing
+   * 实名 (`anonymous: false`) in an anonymous-by-default category records that confirmation (`signedConfirmed`); the
+   * composer asks before it calls this.
+   * 写入草稿；没有草稿时在「表白」中新建一份。换了分类而没有给出小类时，使用新分类的第一个小类；分类没有的小类改为它的第一个。换了分类而
+   * 没有给出身份时，尽量保留草稿的身份（wallSwitchedIdentity）：切换本身不会把匿名草稿变成实名，切到只能实名的分类除外；「实名」只有在
+   * 成员已在这份草稿中确认过时，才会带到默认匿名的分类。在默认匿名的分类中选择「实名」（`anonymous: false`）会记下这次确认
+   * （`signedConfirmed`）；发帖页在调用之前已经询问过。
+   */
+  updateDraft(patch: Partial<Omit<WallDraft, 'clientId' | 'media'>>): void;
+  /** Adds a photo tile to the draft (a no-op without a draft or with the id already there). */
+  /** 在草稿中加入一张照片（没有草稿或该 id 已存在时不做任何事）。 */
+  addDraftMedia(media: WallDraftMedia): void;
+  /** Updates a photo tile: its upload status, progress, the stored WallMedia, or why it failed. */
+  /** 更新一张照片：上传状态、进度、保存后的 WallMedia 或失败原因。 */
+  updateDraftMedia(id: string, patch: Partial<Omit<WallDraftMedia, 'id'>>): void;
+  /** Takes a photo out of the draft and lets go of its thumbnail. */
+  /** 把一张照片移出草稿并释放其缩略图。 */
+  removeDraftMedia(id: string): void;
+  /**
+   * Uploads one JPEG (a photo or its preview) to POST /wall/media; the composer's upload queue calls it twice per
+   * photo and puts the two keys into a WallMedia. Rejects as wallApi.upload does.
+   * 把一张 JPEG（照片或其预览图）上传到 POST /wall/media；发帖页的上传队列为每张照片调用两次，再把两个 key 组合成 WallMedia。
+   * 拒绝的方式与 wallApi.upload 相同。
+   */
+  uploadImage(file: Blob, options?: WallUploadOptions): Promise<WallUploadResponse>;
   clearDraft(): void;
-  /** Sends the draft; the draft is cleared once the server has the post. */
-  /** 发送草稿；服务器收到帖子后清除草稿。 */
+  /**
+   * Sends the draft as a CreateWallPostBody (wallPostBody); the draft is cleared once the server has the post. A
+   * draft the shared rules refuse, or with photos still uploading, fails before sending, with the API's code
+   * (wall_text_empty, wall_title_required, wall_signed_only, wall_details_invalid, wall_media_too_many) or
+   * wall_uploads_pending.
+   * 把草稿作为 CreateWallPostBody（wallPostBody）发送；服务器收到帖子后清除草稿。共享规则不接受的草稿，或仍有照片在上传时，在发送前就失败，
+   * 并带上与接口相同的代码（wall_text_empty、wall_title_required、wall_signed_only、wall_details_invalid、wall_media_too_many）或
+   * wall_uploads_pending。
+   */
   publish(): Promise<WallPublishOutcome>;
   toggleLike(postId: string): void;
-  /** 匿名 or 实名 for the next comment on the post; ignored on the viewer's own post. */
-  /** 设置帖子下一条评论为「匿名」或「实名」；在查看者自己的帖子下无效。 */
-  setSigned(postId: string, signed: boolean): void;
+  /**
+   * 实名 (true) or 匿名 (false) for the next comment on the post, or back to the category's default (null); ignored
+   * on the viewer's own post.
+   * 设置帖子下一条评论为「实名」（true）或「匿名」（false），或恢复为分类的默认身份（null）；在查看者自己的帖子下无效。
+   */
+  setSigned(postId: string, signed: boolean | null): void;
+  /** The author marks a listing done (true) or open again (false). */
+  /** 作者把信息类帖子标记为完成（true）或重新开放（false）。 */
+  resolvePost(postId: string, resolved: boolean): Promise<boolean>;
+  /** 擦亮: the author brings a listing back to the top of 最新. */
+  /** 「擦亮」：作者把信息类帖子重新顶到「最新」的最上面。 */
+  bumpPost(postId: string): Promise<boolean>;
   /** The clientId of the comment shown at once, or '' when it was refused before sending (empty, contact details, muted). */
   /** 立即显示的评论的 clientId；在发送前被拒绝时（为空、含联系方式、被禁言）为 ''。 */
   sendComment(input: SendWallCommentInput): string;
@@ -186,6 +278,17 @@ export interface WallActions {
   loadNotices(mode?: 'auto' | 'refresh'): Promise<void>;
   loadMoreNotices(): Promise<void>;
   setOnline(online: boolean): void;
+  /**
+   * Renews the wall's image links (the media token and the per-image tokens of the viewer's own posts not on the
+   * wall) from 我的帖子's first page. Without `force` only when they are needed: the token runs out within
+   * MEDIA_REFRESH_LEAD_MS, or posts are shown with no token and nothing on its way would bring one. `force` (an image
+   * failed to load) asks at most once every MEDIA_REFRESH_MIN_MS, so an image that is really gone cannot loop. One
+   * request at a time; its answer is dropped after a sign-out or a role change.
+   * 从「我的帖子」的第一页更新表白墙的图片链接（媒体令牌，以及查看者自己尚未上墙的帖子上每张图片的令牌）。不带 `force` 时只在需要时更新：
+   * 令牌在 MEDIA_REFRESH_LEAD_MS 内过期，或已显示帖子却没有令牌、也没有正在进行的请求会带来令牌。`force`（有图片加载失败）每
+   * MEDIA_REFRESH_MIN_MS 最多请求一次，真正不存在的图片因此不会造成循环请求。同一时间只有一个请求；退出登录或身份改变后，它的回复会被丢弃。
+   */
+  renewMediaToken(options?: { force?: boolean }): Promise<void>;
   /** Sign-out or another member: everything goes, the draft and unsent comments included. */
   /** 退出登录或换了成员：全部清空，包括草稿和未发出的评论。 */
   reset(): void;
@@ -218,6 +321,19 @@ export function isMuted(viewer: WallViewer | null, now: number): boolean {
   if (viewer.mutedUntil === 'forever') return true;
   const until = Date.parse(viewer.mutedUntil);
   return Number.isNaN(until) || until > now;
+}
+
+/**
+ * The identity a draft takes into another category when the switch does not say: 实名 in a signed-only category;
+ * otherwise 匿名 stays 匿名, so a switch never signs a post by itself; 实名 stays only where it was confirmed in this
+ * draft, and else becomes the new category's default (实名 in 失物, 匿名 elsewhere).
+ * 切换分类而没有指定身份时，草稿在新分类中的身份：只能实名的分类为「实名」；否则「匿名」保持「匿名」，切换本身因此不会把帖子变成实名；
+ * 「实名」只有在这份草稿中确认过才保留，否则使用新分类的默认身份（失物为「实名」，其他为「匿名」）。
+ */
+export function wallSwitchedIdentity(draft: Pick<WallDraft, 'anonymous' | 'signedConfirmed'>, category: WallCategory): boolean {
+  if (WALL_CATEGORY_SPECS[category].identity === 'signed_only') return false;
+  if (draft.anonymous) return true;
+  return draft.signedConfirmed ? false : wallDefaultAnonymous(category);
 }
 
 function mutedMessage(): string {
@@ -266,9 +382,22 @@ export function createWallStore(deps: WallStoreDeps) {
   /** Posts a moderator pinned or unpinned here, with the seq, laid again over answers that left before. */
   /** 管理员在这里置顶或取消置顶的帖子及其 seq，会重新应用到在此之前发出的请求的回复上。 */
   const pins = new Map<string, { seq: number; pinned: boolean }>();
+  /** Posts the author resolved, reopened or bumped here, with the seq and the server's copy after it. */
+  /** 作者在这里标记完成、重新开放或擦亮的帖子，以及 seq 和服务器在此之后的副本。 */
+  const edits = new Map<string, { seq: number; post: WallPost; change: 'resolve' | 'bump' }>();
+  /** Bumped by every new search, so a next page of the one before cannot land on the new results. */
+  /** 每次新的搜索都会递增，上一次搜索的下一页因此不会落到新的结果上。 */
+  let searchEpoch = 0;
+  /** Posts with a resolve or 擦亮 on its way. */
+  /** 正在标记完成或擦亮的帖子。 */
+  const changing = new Set<string>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
   let publishing: Promise<WallPublishOutcome> | null = null;
   let listening = false;
+  /** The media token renewal on its way, and when a forced one last left (deps.now()). */
+  /** 正在进行的媒体令牌更新，以及上一次强制更新发出的时间（deps.now()）。 */
+  let renewing: Promise<void> | null = null;
+  let lastForcedRenewal = -Infinity;
 
   const store = create<WallStore>()((set, get) => {
     const update = (change: (state: WallStore) => WallStore) => {
@@ -323,6 +452,7 @@ export function createWallStore(deps: WallStoreDeps) {
     const reapply = <S extends WallState>(state: S, startSeq: number): S => {
       let next = state;
       for (const [postId, pin] of pins) if (pin.seq > startSeq) next = setPinned(next, postId, pin.pinned);
+      for (const edit of edits.values()) if (edit.seq > startSeq) next = applyPostUpdate(next, edit.post, edit.change, { merge: true });
       for (const [commentId, mark] of marks) if (mark.seq > startSeq) next = markCommentHidden(next, mark.postId, commentId, mark.hidden);
       return next;
     };
@@ -358,6 +488,42 @@ export function createWallStore(deps: WallStoreDeps) {
       if (get().details[postId]) void get().loadDetail(postId, 'refresh');
     }
 
+    /**
+     * 标记完成, 重新开放 or 擦亮 by the author: the server's copy of the post goes in and the lists follow it
+     * (applyPostUpdate); the change is kept to lay over answers to loads that left before it. One at a time per post.
+     * After a role change only a post already shown again takes the change, field by field.
+     * 作者的「标记完成」「重新开放」或「擦亮」：写入服务器的帖子副本，列表随之调整（applyPostUpdate）；这次改变会保留下来，叠加到在它之前
+     * 发出的加载的回复上。每条帖子同一时间只进行一个。身份改变之后，只有已经重新显示的帖子逐字段接受这次改变。
+     */
+    async function changePost(postId: string, change: 'resolve' | 'bump', send: () => Promise<WallPostUpdatedResponse>): Promise<boolean> {
+      if (changing.has(postId)) return false;
+      changing.add(postId);
+      const startGeneration = generation;
+      const startView = view;
+      try {
+        const res = await send();
+        if (!alive(startGeneration)) return false;
+        seq += 1;
+        edits.set(postId, { seq, post: res.post, change });
+        update((state) => applyPostUpdate(state, res.post, change, { merge: !sameView(startView) }));
+        if (change === 'bump') deps.toast(tr('已擦亮', 'Bumped'));
+        else if (res.post.state === 'resolved') {
+          const done = wallResolvedLabel(res.post.category, res.post.kind)?.done;
+          // The label as it is, since English labels are phrases (Got it, Found a place) that read wrong lowercased.
+          // 标签原样显示，因为英文标签是短语（Got it、Found a place），改成小写读起来不对。
+          deps.toast(done ? tr(`已标记为${done.zh}`, `Marked: ${done.en}`) : tr('已标记', 'Marked'));
+        } else deps.toast(tr('已重新开放', 'Reopened'));
+        return true;
+      } catch (error) {
+        if (!alive(startGeneration)) return false;
+        if (isNotFound(error, 'wall_post_not_found')) gone(postId);
+        deps.toast(wallErrorMessage(error));
+        return false;
+      } finally {
+        if (alive(startGeneration)) changing.delete(postId);
+      }
+    }
+
     function listen() {
       if (listening || typeof window === 'undefined') return;
       listening = true;
@@ -365,19 +531,47 @@ export function createWallStore(deps: WallStoreDeps) {
       window.addEventListener('offline', () => get().setOnline(false));
     }
 
-    async function fetchFirst(key: WallListKey): Promise<WallPage> {
+    async function fetchPage(key: WallListKey, cursor: string | null): Promise<WallPage> {
       if (key === 'mine') {
-        const res = await deps.api.mine(null);
-        return { posts: res.posts, nextCursor: res.nextCursor };
+        const res = await deps.api.mine(cursor);
+        return { posts: res.posts, nextCursor: res.nextCursor, mediaToken: res.mediaToken };
       }
-      const res = await deps.api.feed(key, null);
-      return { posts: res.posts, pinned: key === 'latest' ? res.pinned : [], nextCursor: res.nextCursor, viewer: res.viewer };
+      if (key === 'search') {
+        const search = get().searchQuery;
+        if (!search) return { posts: [], nextCursor: null };
+        const res = await deps.api.search(search.q, search.category, cursor);
+        return { posts: res.posts, nextCursor: res.nextCursor, viewer: res.viewer };
+      }
+      const query = wallFeedQueryOf(key) ?? { sort: 'latest', category: null, open: false };
+      const res = await deps.api.feed(query.sort, cursor, { category: query.category, open: query.open });
+      // Pinned posts come with page 1 of 最新 only.
+      // 置顶帖子只随「最新」的第一页一起到达。
+      const pinned = cursor === null && query.sort === 'latest' ? res.pinned : [];
+      return { posts: res.posts, pinned, nextCursor: res.nextCursor, viewer: res.viewer };
     }
 
-    async function fetchMore(key: WallListKey, cursor: string): Promise<WallPage> {
-      if (key === 'mine') return deps.api.mine(cursor);
-      const res = await deps.api.feed(key, cursor);
-      return { posts: res.posts, nextCursor: res.nextCursor };
+    /** Why the draft cannot go yet, naming a field as its composer row does, as the API would. */
+    /** 草稿暂时不能发出的原因；字段名与发帖页那一行一致，与接口的说法相同。 */
+    function problemMessage(problem: WallDraftProblem, draft: WallDraft): string {
+      if (problem.code === 'wall_details_invalid') {
+        const at = { category: draft.category, kind: draft.kind, details: wallDraftDetails(draft.details) };
+        return localizedMessage(wallFieldErrorText(problem.field, problem.missing, at).zh);
+      }
+      if (problem.code === 'wall_uploads_pending') return tr('图片还在上传，请稍候', 'Photos are still uploading. Wait a moment.');
+      return localizedMessage(WALL_ERROR_TEXT[problem.code].zh);
+    }
+
+    /** Lets go of the thumbnails of photos leaving the draft. */
+    /** 释放离开草稿的照片的缩略图。 */
+    function revoke(media: readonly WallDraftMedia[]) {
+      if (!deps.revokeUrl) return;
+      for (const item of media) if (item.localUrl) deps.revokeUrl(item.localUrl);
+    }
+
+    /** The draft, or a fresh one in 表白, so the v1 composer keeps working without choosing a category. */
+    /** 当前草稿；没有时在「表白」中新建一份，v1 的发帖页因此无需选择分类也能使用。 */
+    function draftOrNew(state: WallState): WallDraft {
+      return state.draft ?? newWallDraft(deps.makeClientId());
     }
 
     function sendLike(postId: string) {
@@ -452,20 +646,22 @@ export function createWallStore(deps: WallStoreDeps) {
 
     async function runPublish(): Promise<WallPublishOutcome> {
       const draft = get().draft;
-      const body = normalizeWallText(draft?.body ?? '');
-      if (!draft || !body) return { status: 'failed', message: localizedMessage(WALL_ERROR_TEXT.wall_text_empty.zh), code: 'wall_text_empty' };
+      if (!draft) return { status: 'failed', message: localizedMessage(WALL_ERROR_TEXT.wall_text_empty.zh), code: 'wall_text_empty' };
+      const request = wallPostBody(draft, new Date(deps.now()));
+      if (!request.ok) return { status: 'failed', message: problemMessage(request.problem, draft), code: request.problem.code };
       if (muted()) return { status: 'failed', message: mutedMessage(), code: 'wall_muted' };
-      const to = normalizeWallText(draft.to).replace(/\s+/gu, ' ').trim();
       const startGeneration = generation;
       try {
-        const res = await deps.api.create({ clientId: draft.clientId, body, to: to || null, theme: draft.theme });
+        const res = await deps.api.create(request.body);
         if (!alive(startGeneration)) return { status: 'failed', message: '', code: null };
         const post = res.post;
         update((state) => {
           const next = insertPublished(state, post);
           // Only the draft this answer was for is cleared; an edit made meanwhile stays.
           // 只清除这次回复所对应的草稿；期间做的修改保留。
-          return next.draft?.clientId === draft.clientId ? { ...next, draft: null } : next;
+          if (next.draft?.clientId !== draft.clientId) return next;
+          revoke(next.draft.media);
+          return { ...next, draft: null };
         });
         const pending = post.status === 'pending' || post.status === 'rejected';
         deps.announce(pending ? tr('已提交审核', 'Sent for review') : tr('已发布', 'Posted'));
@@ -481,8 +677,9 @@ export function createWallStore(deps: WallStoreDeps) {
     return {
       ...initialWallState(deps.isOnline()),
 
-      loadList: (key, mode = 'auto') => {
+      loadList: (asked, mode = 'auto') => {
         listen();
+        const key = wallListKey(asked);
         const list = listOf(get(), key);
         const fresh = list.status === 'ready' && list.loadedAt !== null && deps.now() - list.loadedAt < WALL_REOPEN_REFRESH_MS;
         const running = firstLoads.get(key);
@@ -492,7 +689,7 @@ export function createWallStore(deps: WallStoreDeps) {
         token += 1;
         const mine = token;
         update((state) => listStarted(state, key));
-        const promise = fetchFirst(key)
+        const promise = fetchPage(key, null)
           .then((page) => {
             if (!sameView(startView) || firstLoads.get(key)?.token !== mine) return;
             epochs.set(key, epochOf(key) + 1);
@@ -509,22 +706,51 @@ export function createWallStore(deps: WallStoreDeps) {
         return promise;
       },
 
-      loadMore: async (key) => {
+      loadMore: async (asked) => {
+        const key = wallListKey(asked);
         const list = listOf(get(), key);
         const cursor = list.nextCursor;
         if (!cursor || list.status !== 'ready' || list.more === 'loading' || firstLoads.has(key)) return;
         const startView = view;
         const epoch = epochOf(key);
+        const startSearch = searchEpoch;
         const startSeq = seq;
         update((state) => moreStarted(state, key));
         try {
-          const page = await fetchMore(key, cursor);
+          const page = await fetchPage(key, cursor);
           if (!sameView(startView) || epochOf(key) !== epoch || listOf(get(), key).nextCursor !== cursor) return;
+          if (key === 'search' && searchEpoch !== startSearch) return;
           update((state) => reapply(appendPage(state, key, filterPage(page, startSeq), since(touched, startSeq)), startSeq));
         } catch {
           if (!sameView(startView) || epochOf(key) !== epoch) return;
           update((state) => moreFailed(state, key));
         }
+      },
+
+      search: (q, category, mode = 'auto') => {
+        const line = [...wallLine(q)].slice(0, WALL_SEARCH_MAX).join('');
+        const current = get().searchQuery;
+        if (wallTextLength(line) < WALL_SEARCH_MIN) {
+          if (!current && !get().lists.search) return Promise.resolve();
+          searchEpoch += 1;
+          firstLoads.delete('search');
+          update((state) => {
+            const lists = { ...state.lists };
+            delete lists.search;
+            return { ...state, searchQuery: null, lists };
+          });
+          return Promise.resolve();
+        }
+        const same = current?.q === line && current.category === category;
+        if (!same) {
+          searchEpoch += 1;
+          // A new search starts from nothing, so the old results never show under the new words.
+          // 新的搜索从空白开始，旧的结果因此不会显示在新的搜索词下面。
+          firstLoads.delete('search');
+          epochs.set('search', epochOf('search') + 1);
+          update((state) => ({ ...state, searchQuery: { q: line, category }, lists: { ...state.lists, search: emptyWallList('search') } }));
+        }
+        return get().loadList('search', same ? mode : 'refresh');
       },
 
       loadDetail: (postId, mode = 'auto') => {
@@ -569,15 +795,59 @@ export function createWallStore(deps: WallStoreDeps) {
         return promise;
       },
 
+      startDraft: (category) =>
+        update((state) => {
+          if (state.draft) revoke(state.draft.media);
+          return { ...state, draft: newWallDraft(deps.makeClientId(), category) };
+        }),
+
       updateDraft: (patch) =>
         update((state) => {
-          const draft: WallDraft = state.draft ?? { clientId: deps.makeClientId(), to: '', body: '', theme: 'plum' };
-          const next = { ...draft, ...patch };
-          if (next.to === draft.to && next.body === draft.body && next.theme === draft.theme && state.draft) return state;
+          const draft = draftOrNew(state);
+          const next: WallDraft = { ...draft, ...patch };
+          if (patch.category && patch.category !== draft.category) {
+            if (patch.kind === undefined) next.kind = defaultWallKind(patch.category);
+            if (patch.anonymous === undefined) next.anonymous = wallSwitchedIdentity(draft, patch.category);
+          }
+          // 实名 picked in an anonymous-by-default category: the composer confirmed it first, so it holds for this draft.
+          // 在默认匿名的分类中选择了「实名」：发帖页已先确认过，因此对这份草稿一直有效。
+          if (patch.anonymous === false && WALL_CATEGORY_SPECS[next.category].identity === 'anonymous_default') next.signedConfirmed = true;
+          if (!isWallKindOf(next.category, next.kind)) next.kind = defaultWallKind(next.category);
+          const changed = (Object.keys(next) as (keyof WallDraft)[]).some((key) => next[key] !== draft[key]);
+          if (!changed && state.draft) return state;
           return { ...state, draft: next };
         }),
 
-      clearDraft: () => update((state) => (state.draft ? { ...state, draft: null } : state)),
+      addDraftMedia: (media) =>
+        update((state) => {
+          if (!state.draft || state.draft.media.some((item) => item.id === media.id)) return state;
+          return { ...state, draft: { ...state.draft, media: [...state.draft.media, media] } };
+        }),
+
+      updateDraftMedia: (id, patch) =>
+        update((state) => {
+          const draft = state.draft;
+          if (!draft?.media.some((item) => item.id === id)) return state;
+          return { ...state, draft: { ...draft, media: draft.media.map((item) => (item.id === id ? { ...item, ...patch } : item)) } };
+        }),
+
+      removeDraftMedia: (id) =>
+        update((state) => {
+          const draft = state.draft;
+          const removed = draft?.media.filter((item) => item.id === id) ?? [];
+          if (!draft || removed.length === 0) return state;
+          revoke(removed);
+          return { ...state, draft: { ...draft, media: draft.media.filter((item) => item.id !== id) } };
+        }),
+
+      uploadImage: (file, options) => deps.api.upload(file, options),
+
+      clearDraft: () =>
+        update((state) => {
+          if (!state.draft) return state;
+          revoke(state.draft.media);
+          return { ...state, draft: null };
+        }),
 
       publish: () => {
         if (publishing) return publishing;
@@ -604,6 +874,10 @@ export function createWallStore(deps: WallStoreDeps) {
 
       setSigned: (postId, signed) => update((state) => (state.posts[postId]?.isMine ? state : setSigned(state, postId, signed))),
 
+      resolvePost: (postId, resolved) => changePost(postId, 'resolve', () => deps.api.resolve(postId, resolved)),
+
+      bumpPost: (postId) => changePost(postId, 'bump', () => deps.api.bump(postId)),
+
       sendComment: (input) => {
         const body = normalizeWallText(input.text);
         const state = get();
@@ -625,7 +899,7 @@ export function createWallStore(deps: WallStoreDeps) {
           clientId,
           postId: input.postId,
           body,
-          anonymous: post.isMine ? true : anonymous,
+          anonymous,
           voice: localVoiceFor(post, comments, anonymous, anonymous ? null : deps.me()),
           replyTo: replied ? { commentId: replied.id, voice: replied.voice } : null,
           createdAt: nowIso(),
@@ -634,9 +908,9 @@ export function createWallStore(deps: WallStoreDeps) {
           retryable: true,
           autoRetried: false,
         };
-        // 实名 is chosen for one comment at a time: the next one is 匿名 again unless chosen anew.
-        // 「实名」每次只对一条评论有效：除非重新选择，下一条评论恢复为「匿名」。
-        update((current) => setSigned(addPendingComment(current, local), input.postId, false));
+        // A voice is chosen for one comment at a time: the next one starts from the category's default again.
+        // 身份每次只对一条评论有效：下一条评论重新从分类的默认身份开始。
+        update((current) => setSigned(addPendingComment(current, local), input.postId, null));
         deps.announce(tr('评论已发送', 'Comment sent'));
         deliverComment(input.postId, clientId);
         return clientId;
@@ -916,6 +1190,41 @@ export function createWallStore(deps: WallStoreDeps) {
         }
       },
 
+      renewMediaToken: ({ force = false } = {}) => {
+        if (renewing) return renewing;
+        const state = get();
+        const now = deps.now();
+        if (force) {
+          if (now - lastForcedRenewal < MEDIA_REFRESH_MIN_MS) return Promise.resolve();
+          lastForcedRenewal = now;
+        } else if (state.mediaToken) {
+          const expiry = mediaTokenExpiry(state.mediaToken);
+          if (expiry === null || expiry - now > MEDIA_REFRESH_LEAD_MS) return Promise.resolve();
+        } else {
+          // No token: a load on its way brings one; with nothing shown, the page's own load will.
+          // 没有令牌：正在进行的加载会带来令牌；什么都没显示时，页面自己的加载会带来。
+          const shown = Object.values(state.posts).some((post) => post.media.length > 0);
+          if (!shown || firstLoads.size > 0 || detailLoads.size > 0) return Promise.resolve();
+        }
+        const startGeneration = generation;
+        const startView = view;
+        const promise = deps.api
+          .mine(null)
+          .then((res) => {
+            if (!alive(startGeneration) || !sameView(startView)) return;
+            update((current) => withRenewedMedia(current, res.posts, res.mediaToken));
+          })
+          .catch(() => {
+            // Quiet: the images keep their tap-to-retry, and the next page show or visit tries again.
+            // 不提示：图片仍可点击重试，下一次显示页面或访问时会再试。
+          })
+          .finally(() => {
+            if (renewing === promise) renewing = null;
+          });
+        renewing = promise;
+        return promise;
+      },
+
       reset: () => {
         generation += 1;
         view += 1;
@@ -930,7 +1239,13 @@ export function createWallStore(deps: WallStoreDeps) {
         confirmed.clear();
         marks.clear();
         pins.clear();
+        edits.clear();
+        changing.clear();
+        searchEpoch += 1;
         publishing = null;
+        renewing = null;
+        lastForcedRenewal = -Infinity;
+        if (get().draft) revoke(get().draft?.media ?? []);
         set({ ...initialWallState(deps.isOnline()), resets: get().resets + 1 });
       },
 
@@ -940,6 +1255,7 @@ export function createWallStore(deps: WallStoreDeps) {
         view += 1;
         firstLoads.clear();
         detailLoads.clear();
+        renewing = null;
         // Timers (fades, like retries), publishing, generation and the seq maps stay: they serve the member's own
         // requests, which still land, and a map entry only touches answers to loads that left before it was made.
         // 计时器（淡出、心动重试）、publishing、generation 和各个 seq 记录都保留：它们服务于成员自己的请求，这些请求仍会落地；
@@ -950,6 +1266,10 @@ export function createWallStore(deps: WallStoreDeps) {
           lists: {},
           details: {},
           viewer: null,
+          // The token was issued for the old role (a moderator's opens posts that are not on the wall), so it goes too;
+          // the next answer brings one for the new role.
+          // 令牌是为旧身份签发的（管理员的令牌能打开不在墙上的帖子），因此也清除；下一次回复会带来新身份的令牌。
+          mediaToken: null,
           // Snapshots for putting a deletion back hold the old role's copy, so they go too; the deletion still lands.
           // 用于撤回删除的快照保存的是旧身份的副本，因此也清除；删除本身仍会落地。
           deleting: {},
@@ -1013,17 +1333,17 @@ export function bindWallToSession(store: WallStoreHook): () => void {
 }
 
 /**
- * 实名 lasts while the comment bar stays open on the post: once the bar closes there (scrolled away, tapped
- * outside, Escape, back, the page left) or moves to another post, the post is 匿名 again, so the next comment
- * started from the 匿名 pill never goes out signed by a choice the member no longer sees. Returns the unsubscribe
- * function.
- * 「实名」只在评论栏在这条帖子上保持打开时有效：评论栏在这里关闭（滚动、点击外面、Esc、返回、离开页面）或转到其他帖子后，这条帖子恢复为
- * 「匿名」，因此从「匿名」入口开始的下一条评论，绝不会因为成员已经看不到的选择而以实名发出。返回取消订阅的函数。
+ * A chosen voice lasts while the comment bar stays open on the post: once the bar closes there (scrolled away,
+ * tapped outside, Escape, back, the page left) or moves to another post, the post is back to its category's default,
+ * so the next comment never goes out in a voice the member chose earlier and no longer sees. Returns the
+ * unsubscribe function.
+ * 选择的身份只在评论栏在这条帖子上保持打开时有效：评论栏在这里关闭（滚动、点击外面、Esc、返回、离开页面）或转到其他帖子后，这条帖子恢复为
+ * 分类的默认身份，因此下一条评论绝不会以成员早先选择、现在已经看不到的身份发出。返回取消订阅的函数。
  */
 export function bindWallSignedToCommentBar(store: WallStoreHook): () => void {
   return useCommentBarState.subscribe((state, prev) => {
     const left = prev.target?.postId;
-    if (left !== undefined && state.target?.postId !== left) store.getState().setSigned(left, false);
+    if (left !== undefined && state.target?.postId !== left) store.getState().setSigned(left, null);
   });
 }
 
@@ -1040,18 +1360,30 @@ const defaultDeps: WallStoreDeps = {
   holdUpdate: holdAppUpdate,
   toast: (text) => toast(text),
   announce,
+  revokeUrl: (url) => {
+    if (typeof URL !== 'undefined' && url.startsWith('blob:')) URL.revokeObjectURL(url);
+  },
 };
 
 export const useWallStore = createWallStore(defaultDeps);
 bindWallToSession(useWallStore);
 bindWallSignedToCommentBar(useWallStore);
 
-/** Empty lists by key, so a list that is not loaded yet still selects one stable object. */
-/** 按 key 存放的空列表，尚未加载的列表也能选到同一个稳定的对象。 */
-const EMPTY_LISTS: Record<WallListKey, WallList> = { latest: emptyWallList('latest'), hot: emptyWallList('hot'), mine: emptyWallList('mine') };
+/** Empty lists by key, made once each, so a list that is not loaded yet still selects one stable object. */
+/** 按 key 存放的空列表，每个只创建一次，尚未加载的列表也能选到同一个稳定的对象。 */
+const EMPTY_LISTS = new Map<WallListKey, WallList>();
+
+function emptyListFor(key: WallListKey): WallList {
+  let list = EMPTY_LISTS.get(key);
+  if (!list) {
+    list = emptyWallList(key);
+    EMPTY_LISTS.set(key, list);
+  }
+  return list;
+}
 
 export function useWallList(key: WallListKey): WallList {
-  return useWallStore((state) => state.lists[key] ?? EMPTY_LISTS[key]);
+  return useWallStore((state) => state.lists[key] ?? emptyListFor(key));
 }
 
 export function useWallPost(postId: string): WallPost | null {

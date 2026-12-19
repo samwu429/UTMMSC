@@ -19,6 +19,7 @@ export * from './moments/types';
 export * from './moments/rules';
 export * from './wall/types';
 export * from './wall/rules';
+export * from './wall/categories';
 export * from './notifications/types';
 export * from './notifications/schedule';
 export * from './timetable/types';

@@ -38,6 +38,14 @@ interface Props {
   /** More long-press options for an image, listed above 保存图片. Chat offers 添加到表情; moments pass nothing. */
   /** 某张图片长按菜单中的更多选项，排在「保存图片」之上。聊天提供「添加到表情」；朋友圈不传。 */
   extraOptions?: (image: ViewerImage) => ActionSheetOption[];
+  /**
+   * A visible bar along the top: a close button and, with more than one photo, which one this is (2 / 4). For
+   * viewers opened where a single tap is not known to close (表白墙, on a desktop too). Like the footer, it takes no
+   * part in the gestures and fades with the backdrop. Off by default, so chat and moments look as before.
+   * 沿顶部显示的控件栏：关闭按钮，以及多张图片时当前是第几张（2 / 4）。用于用户不一定知道单击即可关闭的地方（表白墙，包括桌面端）。
+   * 与底部控件一样不参与手势，随背景一起淡入淡出。默认关闭，聊天和朋友圈的外观不变。
+   */
+  controls?: boolean;
 }
 
 function chatSrc(image: ViewerImage, mediaToken: string | null): string | null {
@@ -76,11 +84,12 @@ function reducedMotion(): boolean {
  * 全屏图片查看器。从缩略图放大打开，支持双指和双击缩放、放大后拖动、左右滑动切换已加载的图片、下拉关闭；
  * 单击关闭，长按可保存图片。键盘：Escape 关闭，方向键切换图片。
  */
-export function ImageViewer({ images, startId, startRect, mediaToken, thumbRect, onClose, srcFor = chatSrc, placeholderFor, footer, extraOptions }: Props) {
+export function ImageViewer({ images, startId, startRect, mediaToken, thumbRect, onClose, srcFor = chatSrc, placeholderFor, footer, extraOptions, controls = false }: Props) {
   const tr = useTr();
   const previewOf = placeholderFor ?? (srcFor === chatSrc ? (image: ViewerImage) => chatThumbSrc(image.imageKey, mediaToken) : null);
   const rootRef = useRef<HTMLDivElement>(null);
   const footerRef = useRef<HTMLDivElement>(null);
+  const topRef = useRef<HTMLDivElement>(null);
   // Images whose full copy has loaded and decoded, so it can replace the placeholder without a blank frame.
   // 完整副本已加载并解码的图片，可以替换占位图而不出现空白帧。
   const [ready, setReady] = useState<Record<number, true>>({});
@@ -234,8 +243,11 @@ export function ImageViewer({ images, startId, startRect, mediaToken, thumbRect,
     return event.target instanceof Node && rootRef.current?.contains(event.target) === true;
   }
 
+  /** In the footer or the top bar, whose controls take no part in the gestures. */
+  /** 位于底部控件或顶部控件栏中；其中的控件不参与手势。 */
   function inFooter(event: { target: EventTarget }) {
-    return event.target instanceof Node && footerRef.current?.contains(event.target) === true;
+    if (!(event.target instanceof Node)) return false;
+    return footerRef.current?.contains(event.target) === true || topRef.current?.contains(event.target) === true;
   }
 
   function onPointerDown(event: PointerEvent<HTMLDivElement>) {
@@ -398,8 +410,8 @@ export function ImageViewer({ images, startId, startRect, mediaToken, thumbRect,
       go(1);
     } else if (event.key === 'Tab') {
       // Without a footer the close button is the only stop inside the viewer; with one, Tab cycles through
-      // the close button and the footer's controls.
-      // 没有底部控件时，查看器内唯一可聚焦的是关闭按钮；有底部控件时，Tab 在关闭按钮和底部控件之间循环。
+      // the close button and the footer's controls. The top bar's close button is that close button.
+      // 没有底部控件时，查看器内唯一可聚焦的是关闭按钮；有底部控件时，Tab 在关闭按钮和底部控件之间循环。顶部控件栏的关闭按钮就是这个关闭按钮。
       event.preventDefault();
       if (!footer) {
         rootRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
@@ -503,6 +515,39 @@ export function ImageViewer({ images, startId, startRect, mediaToken, thumbRect,
           );
         })}
       </div>
+      {controls ? (
+        // The bar itself lets touches through, so a tap, pan or pull-down that starts beside the close button still
+        // reaches the photo; only the button takes them.
+        // 控件栏本身不拦截触摸，因此从关闭按钮旁边开始的轻触、拖动或下拉仍然作用于照片；只有按钮会接收触摸。
+        <div
+          ref={topRef}
+          className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between text-white"
+          style={{
+            paddingTop: 'var(--safe-top)',
+            paddingLeft: 'var(--safe-left)',
+            paddingRight: 'var(--safe-right)',
+            opacity: phase === 'open' ? backdrop : 0,
+            transition,
+          }}
+        >
+          <button
+            type="button"
+            onClick={close}
+            aria-label={tr('关闭', 'Close')}
+            className="m-1 flex h-11 w-11 items-center justify-center rounded-full bg-black/40 active:bg-black/60"
+            style={{ pointerEvents: phase === 'open' ? 'auto' : 'none' }}
+          >
+            <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+              <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" />
+            </svg>
+          </button>
+          {images.length > 1 ? (
+            <span aria-hidden className="mr-3 rounded-full bg-black/40 px-3 py-1 text-[14px] tabular-nums leading-5">
+              {index + 1} / {images.length}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       {footer ? (
         <div
           ref={footerRef}
@@ -515,14 +560,16 @@ export function ImageViewer({ images, startId, startRect, mediaToken, thumbRect,
       <p className="sr-only" aria-live="polite">
         {tr(`第 ${index + 1} 张，共 ${images.length} 张`, `Photo ${index + 1} of ${images.length}`)}
       </p>
-      <button
-        type="button"
-        onClick={close}
-        className="sr-only rounded-full bg-black/60 px-4 py-2 text-sm text-white focus:not-sr-only focus:absolute focus:right-3 focus:top-3"
-        style={{ marginTop: 'var(--safe-top)', marginRight: 'var(--safe-right)' }}
-      >
-        {tr('关闭', 'Close')}
-      </button>
+      {controls ? null : (
+        <button
+          type="button"
+          onClick={close}
+          className="sr-only rounded-full bg-black/60 px-4 py-2 text-sm text-white focus:not-sr-only focus:absolute focus:right-3 focus:top-3"
+          style={{ marginTop: 'var(--safe-top)', marginRight: 'var(--safe-right)' }}
+        >
+          {tr('关闭', 'Close')}
+        </button>
+      )}
       {sheet ? (
         <ActionSheet onClose={() => setSheet(false)} options={[...(extraOptions?.(current) ?? []), { label: tr('保存图片', 'Save image'), onSelect: () => void save() }]} />
       ) : null}

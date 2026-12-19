@@ -1,6 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { WALL_ACTIONS, type WallComment, type WallModeration, type WallPost, type WallQueueItem } from '@utmmsc/shared';
-import { WALL_ACTION_LABELS, WALL_CONTACT_LABELS, WALL_REASON_LABELS, WALL_TAB_LABELS, muteDaysLabel, personTitle } from './wallLabels';
+import {
+  WALL_ACTIONS,
+  WALL_CLEARING_ACTION_KINDS,
+  WALL_HOLD_REASONS,
+  WALL_REPORT_REASONS,
+  type WallComment,
+  type WallModeration,
+  type WallPost,
+  type WallQueueItem,
+} from '@utmmsc/shared';
+import {
+  WALL_ACTION_LABELS,
+  WALL_CONTACT_LABELS,
+  WALL_HOLD_LABELS,
+  WALL_REASON_LABELS,
+  WALL_TAB_LABELS,
+  muteDaysLabel,
+  personTitle,
+} from './wallLabels';
 import {
   appendLogPage,
   appendQueuePage,
@@ -8,15 +25,18 @@ import {
   countChanges,
   decideItem,
   dropItem,
+  hasUrgentReport,
   hideUndoable,
   isQueueTab,
   isRevealAction,
   isSignedComment,
+  isSignedItem,
   isWallTarget,
   itemKey,
   itemTarget,
   itemText,
   nextItemAfter,
+  queueMediaToken,
   reasonEntries,
   replaceItem,
   shownActionReason,
@@ -32,10 +52,21 @@ import {
 function post(id: string, extra: Partial<WallPost> = {}): WallPost {
   return {
     id,
+    category: 'crush',
+    kind: 'confess',
+    anonymous: true,
+    author: null,
+    title: null,
     body: `confession ${id}`,
     to: null,
+    details: {},
+    media: [],
     theme: 'plum',
     createdAt: '2026-12-01T10:00:00.000Z',
+    bumpedAt: null,
+    state: 'open',
+    resolvedAt: null,
+    expiresAt: null,
     pinned: false,
     likeCount: 0,
     likedByMe: false,
@@ -44,7 +75,10 @@ function post(id: string, extra: Partial<WallPost> = {}): WallPost {
     canDelete: false,
     canReport: false,
     canInteract: false,
+    canLike: false,
     canModerate: true,
+    canResolve: false,
+    canBump: false,
     status: 'published',
     ...extra,
   };
@@ -73,11 +107,12 @@ function postItem(id: string, extra: Partial<WallQueueItem> = {}): WallQueueItem
     post: post(id),
     comment: null,
     status: 'published',
-    holdReason: null,
+    holds: [],
     autoHidden: false,
     hiddenReason: null,
     reports: null,
     muted: false,
+    access: 'all',
     ...extra,
   };
 }
@@ -86,8 +121,8 @@ function commentItem(id: string, postId: string, extra: Partial<WallQueueItem> =
   return { ...postItem(postId), targetType: 'comment', comment: comment(id, postId), status: 'visible', ...extra };
 }
 
-const reports = (count: number) => ({ count, reasons: { harassment: count }, notes: [], latestAt: '2026-12-02T10:00:00.000Z' });
-const pending = (id: string) => postItem(id, { status: 'pending', holdReason: 'contact', post: post(id, { status: 'pending' }) });
+const reports = (count: number) => ({ count, urgent: false, reasons: { harassment: count }, notes: [], latestAt: '2026-12-02T10:00:00.000Z' });
+const pending = (id: string) => postItem(id, { status: 'pending', holds: ['contact', 'link'], post: post(id, { status: 'pending', holds: ['contact', 'link'] }) });
 /** An automatic hide as the server sends it on a comment: the auto flag and no reason. */
 /** 服务器在评论上发送的自动隐藏：带 auto 标记，没有理由。 */
 const AUTO_HIDE: WallModeration = { at: '2026-12-02T10:00:00.000Z', reason: null, auto: true };
@@ -97,7 +132,7 @@ const autoHiddenPost = (id: string, extra: Partial<WallQueueItem> = {}) =>
   postItem(id, { status: 'hidden', autoHidden: true, hiddenReason: null, reports: reports(3), post: post(id, { status: 'hidden' }), ...extra });
 const autoHiddenComment = (id: string, postId: string, extra: Partial<WallQueueItem> = {}) =>
   commentItem(id, postId, { status: 'hidden', autoHidden: true, hiddenReason: null, reports: reports(3), comment: comment(id, postId, { hidden: AUTO_HIDE }), ...extra });
-const page = (items: WallQueueItem[], nextCursor: string | null = null): WallQueuePage => ({ items, nextCursor });
+const page = (items: WallQueueItem[], nextCursor: string | null = null, mediaToken = 'tok'): WallQueuePage => ({ items, nextCursor, mediaToken });
 
 describe('addresses', () => {
   it('leaves ?tab= out for 待审核 and keeps it on every other tab and item', () => {
@@ -144,12 +179,15 @@ describe('which list an item belongs to', () => {
 });
 
 describe('decisions', () => {
-  it('approves and rejects a pending post out of 待审核', () => {
+  it('approves and rejects a pending post out of 待审核, clearing every hold', () => {
     const approved = decideItem(pending('p1'), 'approve');
-    expect(approved).toMatchObject({ status: 'published', holdReason: null });
+    expect(approved).toMatchObject({ status: 'published', holds: [] });
     expect(approved.post.status).toBe('published');
+    expect(approved.post.holds).toBeUndefined();
     expect(belongsIn('pending', approved)).toBe(false);
-    expect(decideItem(pending('p1'), 'reject', 'no').status).toBe('rejected');
+    const rejected = decideItem(pending('p1'), 'reject', 'no');
+    expect(rejected).toMatchObject({ status: 'rejected', holds: [] });
+    expect(rejected.post.holds).toBeUndefined();
   });
 
   it('hides a reported post: reports settled, unpinned, moved to 已隐藏', () => {
@@ -312,10 +350,20 @@ describe('one decision, every list', () => {
 });
 
 describe('pages', () => {
-  it('adds the next page without repeating items already shown', () => {
-    const merged = appendQueuePage(page([postItem('p1'), postItem('p2')], 'c1'), page([postItem('p2'), commentItem('c3', 'p2')], null));
+  it('adds the next page without repeating items already shown, keeping the newer media token', () => {
+    const merged = appendQueuePage(page([postItem('p1'), postItem('p2')], 'c1', 'old'), page([postItem('p2'), commentItem('c3', 'p2')], null, 'new'));
     expect(merged.items.map(itemKey)).toEqual(['post:p1', 'post:p2', 'comment:c3']);
     expect(merged.nextCursor).toBeNull();
+    expect(merged.mediaToken).toBe('new');
+    // A page from a server that sent no token keeps the one already held.
+    // 服务器没有发送令牌的一页保留已有的令牌。
+    expect(appendQueuePage(page([], 'c1', 'old'), page([], null, '')).mediaToken).toBe('old');
+  });
+
+  it('reads the media token of the queue for the images, or none before a page carried one', () => {
+    expect(queueMediaToken(page([], null, 'tok'))).toBe('tok');
+    expect(queueMediaToken(page([], null, ''))).toBeNull();
+    expect(queueMediaToken(undefined)).toBeNull();
   });
 
   it('adds the next page of 操作记录 without repeats, and picks out reveals', () => {
@@ -328,6 +376,7 @@ describe('pages', () => {
       postId: null,
       excerpt: null,
       reason: null,
+      move: null,
       createdAt: '2026-12-01T00:00:00.000Z',
     });
     const merged = appendLogPage({ actions: [row('a1', 'mute'), row('a2', 'reveal_author')], nextCursor: 'x' }, { actions: [row('a2', 'reveal_author'), row('a3', 'auto_hide')], nextCursor: null });
@@ -346,19 +395,19 @@ describe('pages', () => {
 });
 
 describe('what an item still allows', () => {
-  const NOTHING = { approve: false, reject: false, hide: false, dismiss: false, restore: false, mute: false, pin: false, unpin: false, reveal: false, outranked: false };
+  const NOTHING = { approve: false, reject: false, hide: false, dismiss: false, restore: false, mute: false, pin: false, unpin: false, move: false, reveal: false };
   const signedBy = (role: 'president' | 'head_technology' | 'student') => ({
     kind: 'signed' as const,
     person: { id: `mem_${role}`, displayName: role, avatarKey: null, role, title: role === 'student' ? null : role },
   });
 
   it('approves or rejects a pending post, and nothing else of the main decisions', () => {
-    expect(wallItemActions(pending('p1'), 'head_publicity')).toEqual({ ...NOTHING, approve: true, reject: true, mute: true });
+    expect(wallItemActions(pending('p1'), 'head_publicity')).toEqual({ ...NOTHING, approve: true, reject: true, mute: true, move: true, access: 'all' });
   });
 
   it('hides or dismisses reported content, and pins a published post', () => {
-    expect(wallItemActions(postItem('p1', { reports: reports(1) }), 'head_publicity')).toEqual({ ...NOTHING, hide: true, dismiss: true, mute: true, pin: true });
-    expect(wallItemActions(commentItem('c1', 'p1', { reports: reports(1) }), 'head_publicity')).toMatchObject({ hide: true, dismiss: true, mute: true });
+    expect(wallItemActions(postItem('p1', { reports: reports(1) }), 'head_publicity')).toEqual({ ...NOTHING, hide: true, dismiss: true, mute: true, pin: true, move: true, access: 'all' });
+    expect(wallItemActions(commentItem('c1', 'p1', { reports: reports(1) }), 'head_publicity')).toMatchObject({ hide: true, dismiss: true, mute: true, move: false });
   });
 
   it('confirms or dismisses what reports hid, and restores what a person hid', () => {
@@ -378,30 +427,65 @@ describe('what an item still allows', () => {
     expect(wallItemActions(commentItem('c1', 'p1', { post: post('p1', { status: undefined }) }), 'head_publicity')).toMatchObject({ pin: false });
   });
 
-  it('offers nothing on a signed comment the server says the viewer may not touch, and says why', () => {
-    // A tier 1 head reading a comment signed by a tier 1 peer: the server sends canModerate false, and refuses every action.
-    // 一级部长查看同为一级的成员实名发表的评论：服务器发送 canModerate 为 false，并拒绝每一项操作。
-    const peer = commentItem('c1', 'p1', { reports: reports(2), comment: comment('c1', 'p1', { voice: signedBy('head_technology'), canModerate: false }) });
-    expect(wallItemActions(peer, 'head_publicity')).toEqual({ ...NOTHING, pin: true, outranked: true });
-    const hiddenByReports = { ...peer, status: 'hidden' as const, autoHidden: true, comment: comment('c1', 'p1', { voice: signedBy('head_technology'), canModerate: false, hidden: AUTO_HIDE }) };
-    expect(wallItemActions(hiddenByReports, 'head_publicity')).toMatchObject({ hide: false, dismiss: false, restore: false, mute: false, outranked: true });
-    const hiddenByHand = { ...peer, status: 'hidden' as const, reports: null };
-    expect(wallItemActions(hiddenByHand, 'head_publicity')).toMatchObject({ restore: false, mute: false, outranked: true });
+  it('offers nothing at all on the viewer\'s own content, not even the pin of its post', () => {
+    // The server sends access none to the author alone; every other moderator gets the same item with all or clearing.
+    // 服务器只对作者本人发送 none；其他管理员对同一条得到 all 或 clearing。
+    const ownPost = postItem('p1', { reports: reports(1), access: 'none', post: post('p1', { canModerate: false }) });
+    expect(wallItemActions(ownPost, 'president')).toEqual({ ...NOTHING, access: 'none' });
+    const ownPending = { ...pending('p2'), access: 'none' as const };
+    expect(wallItemActions(ownPending, 'superadmin')).toEqual({ ...NOTHING, access: 'none' });
+    const ownHidden = autoHiddenPost('p3', { access: 'none' });
+    expect(wallItemActions(ownHidden, 'head_publicity')).toEqual({ ...NOTHING, access: 'none' });
+    // A comment the viewer wrote on someone else's post: the post could be pinned, but the item offers nothing.
+    // 查看者在别人帖子下写的评论：帖子本身可以置顶，但这一条不提供任何操作。
+    const ownComment = commentItem('c1', 'p4', { reports: reports(1), access: 'none', comment: comment('c1', 'p4', { canModerate: false }) });
+    expect(wallItemActions(ownComment, 'president')).toEqual({ ...NOTHING, access: 'none' });
+  });
+
+  it('offers only what lets a signed item through or puts it back when the viewer does not outrank its author', () => {
+    const senior = signedBy('president');
+    const signedPost = (extra: Partial<WallQueueItem>) =>
+      postItem('p1', { access: 'clearing', ...extra, post: post('p1', { category: 'events', kind: 'event', anonymous: false, author: senior.person, canModerate: false, ...extra.post }) });
+    // Held for review: approve, and nothing that turns it down.
+    // 等待审核：可以通过，不能拒绝。
+    const held = signedPost({ status: 'pending', holds: ['link'], post: post('p1', { status: 'pending', anonymous: false, author: senior.person, canModerate: false }) });
+    expect(wallItemActions(held, 'head_publicity')).toEqual({ ...NOTHING, approve: true, access: 'clearing' });
+    // Reported while on the wall: dismiss, never hide, mute, move or pin.
+    // 在墙上被投诉：可以驳回，不能隐藏、禁言、移动或置顶。
+    expect(wallItemActions(signedPost({ reports: reports(1) }), 'secretary_general')).toEqual({ ...NOTHING, dismiss: true, access: 'clearing' });
+    // Taken down by reports: dismissing brings it back, keeping it hidden is not offered.
+    // 因投诉被撤下：驳回投诉即可恢复，不提供确认隐藏。
+    const autoHidden = signedPost({ status: 'hidden', autoHidden: true, reports: reports(1), post: post('p1', { status: 'hidden', anonymous: false, author: senior.person, canModerate: false }) });
+    expect(wallItemActions(autoHidden, 'head_publicity')).toEqual({ ...NOTHING, dismiss: true, access: 'clearing' });
+    // Hidden by a person: only someone who could have hidden it brings it back, so nothing is offered.
+    // 人工隐藏：只有有权隐藏它的人才能恢复，因此不提供任何操作。
+    const hidden = signedPost({ status: 'hidden', post: post('p1', { status: 'hidden', anonymous: false, author: senior.person, canModerate: false }) });
+    expect(wallItemActions(hidden, 'head_publicity')).toEqual({ ...NOTHING, access: 'clearing' });
+    // Hidden by reports that are all closed since: restore.
+    // 因投诉被隐藏、投诉之后都已处理：可以恢复。
+    const reportsHid = signedPost({ status: 'hidden', autoHidden: true, post: post('p1', { status: 'hidden', anonymous: false, author: senior.person, canModerate: false }) });
+    expect(wallItemActions(reportsHid, 'head_publicity')).toEqual({ ...NOTHING, restore: true, access: 'clearing' });
+  });
+
+  it('keeps clearing to the server\'s own list of clearing actions', () => {
+    const offered = { approve: 'approve_post', restore: 'restore_post', dismiss: 'dismiss_reports' } as const;
+    for (const kind of Object.values(offered)) expect(WALL_CLEARING_ACTION_KINDS as readonly string[]).toContain(kind);
+    const peer = commentItem('c1', 'p1', { status: 'hidden', autoHidden: true, reports: null, access: 'clearing', comment: comment('c1', 'p1', { voice: signedBy('head_technology'), canModerate: false }) });
+    expect(wallItemActions(peer, 'head_publicity')).toMatchObject({ restore: true, hide: false, mute: false, reveal: false, access: 'clearing' });
+  });
+
+  it('still pins the post a comment is on when the viewer may only clear the comment', () => {
+    const peer = commentItem('c1', 'p1', { reports: reports(2), access: 'clearing', comment: comment('c1', 'p1', { voice: signedBy('head_technology'), canModerate: false }) });
+    expect(wallItemActions(peer, 'head_publicity')).toEqual({ ...NOTHING, dismiss: true, pin: true, access: 'clearing' });
+    // The post's own canModerate still decides its pin.
+    // 帖子的置顶仍由帖子自己的 canModerate 决定。
+    const lockedPost = { ...peer, post: post('p1', { canModerate: false }) };
+    expect(wallItemActions(lockedPost, 'head_publicity')).toMatchObject({ pin: false, unpin: false });
   });
 
   it('offers the decisions on a signed comment the server lets the viewer handle', () => {
     const lower = commentItem('c1', 'p1', { reports: reports(2), comment: comment('c1', 'p1', { voice: signedBy('student'), canModerate: true }) });
-    expect(wallItemActions(lower, 'secretary_general')).toMatchObject({ hide: true, dismiss: true, mute: true, outranked: false });
-  });
-
-  it('never reads an anonymous comment as outranked', () => {
-    const anonymous = commentItem('c1', 'p1', { reports: reports(1), comment: comment('c1', 'p1', { canModerate: false }) });
-    expect(wallItemActions(anonymous, 'head_publicity')).toMatchObject({ hide: false, mute: false, outranked: false });
-  });
-
-  it('offers nothing on a post the server says the viewer may not touch, 查看作者 included', () => {
-    const own = postItem('p1', { reports: reports(1), post: post('p1', { canModerate: false }) });
-    expect(wallItemActions(own, 'president')).toEqual(NOTHING);
+    expect(wallItemActions(lower, 'secretary_general')).toMatchObject({ hide: true, dismiss: true, mute: true, access: 'all' });
   });
 
   it('offers 查看作者 to holders of wall.reveal on anonymous content only, never on a signed comment', () => {
@@ -414,6 +498,30 @@ describe('what an item still allows', () => {
     expect(isSignedComment(signed)).toBe(true);
     expect(wallItemActions(signed, 'president')).toMatchObject({ reveal: false, hide: true, mute: true });
     expect(isSignedComment(postItem('p1'))).toBe(false);
+    // Never on the viewer's own anonymous content.
+    // 查看者自己的匿名内容上从不提供。
+    expect(wallItemActions(postItem('p1', { reports: reports(1), access: 'none' }), 'president').reveal).toBe(false);
+  });
+
+  it('offers no 查看作者 on a signed post, whose author is already shown, but every other decision', () => {
+    const author = signedBy('student').person;
+    const signedPost = postItem('p1', { reports: reports(1), post: post('p1', { category: 'market', kind: 'sell', anonymous: false, author }) });
+    expect(isSignedItem(signedPost)).toBe(true);
+    expect(wallItemActions(signedPost, 'president')).toEqual({ ...NOTHING, hide: true, dismiss: true, mute: true, pin: true, move: true, access: 'all' });
+    // An anonymous comment on that signed post can still be revealed: the comment is the item.
+    // 这条实名帖下的匿名评论仍然可以查看作者：条目是那条评论。
+    const anonymousComment = commentItem('c1', 'p1', { reports: reports(1), post: signedPost.post });
+    expect(isSignedItem(anonymousComment)).toBe(false);
+    expect(wallItemActions(anonymousComment, 'president').reveal).toBe(true);
+    expect(isSignedItem(postItem('p2'))).toBe(false);
+  });
+
+  it('moves posts that are pending, on the wall or hidden, but not a rejected one, a comment or one the viewer may only clear', () => {
+    expect(wallItemActions(pending('p1'), 'head_publicity').move).toBe(true);
+    expect(wallItemActions(postItem('p1', { status: 'hidden', post: post('p1', { status: 'hidden' }) }), 'head_publicity').move).toBe(true);
+    expect(wallItemActions(postItem('p1', { status: 'rejected', post: post('p1', { status: 'rejected' }) }), 'head_publicity').move).toBe(false);
+    expect(wallItemActions(commentItem('c1', 'p1', { reports: reports(1) }), 'head_publicity').move).toBe(false);
+    expect(wallItemActions({ ...pending('p1'), access: 'clearing' }, 'head_publicity').move).toBe(false);
   });
 
   it('lists report reasons most reported first, in the report sheet order on a tie', () => {
@@ -423,6 +531,22 @@ describe('what an item still allows', () => {
       ['spam', 1],
     ]);
     expect(reasonEntries({ reasons: {} })).toEqual([]);
+  });
+
+  it('lists urgent reasons before the rest, however few', () => {
+    expect(reasonEntries({ reasons: { spam: 5, scam: 2, threat: 1, about_me: 1 } })).toEqual([
+      ['about_me', 1],
+      ['threat', 1],
+      ['spam', 5],
+      ['scam', 2],
+    ]);
+  });
+
+  it('marks an item urgent only while it has open reports with an urgent reason', () => {
+    expect(hasUrgentReport(postItem('p1', { reports: { ...reports(1), urgent: true } }))).toBe(true);
+    expect(hasUrgentReport(postItem('p1', { reports: reports(2) }))).toBe(false);
+    expect(hasUrgentReport(postItem('p1', { reports: null }))).toBe(false);
+    expect(hasUrgentReport(postItem('p1', { reports: { ...reports(1), count: 0, urgent: true } }))).toBe(false);
   });
 });
 
@@ -440,11 +564,12 @@ describe('tab counts', () => {
 describe('words', () => {
   const cjk = /[\u4e00-\u9fff]/;
 
-  it('has both languages for every tab, reason, action and contact kind, with no Chinese in the English', () => {
+  it('has both languages for every tab, reason, action, hold and contact kind, with no Chinese in the English', () => {
     const pairs = [
       ...Object.values(WALL_TAB_LABELS),
       ...Object.values(WALL_REASON_LABELS),
       ...Object.values(WALL_ACTION_LABELS),
+      ...Object.values(WALL_HOLD_LABELS),
       ...Object.values(WALL_CONTACT_LABELS),
     ];
     for (const [zh, en] of pairs) {
@@ -452,7 +577,29 @@ describe('words', () => {
       expect(en.length).toBeGreaterThan(0);
       expect(cjk.test(en)).toBe(false);
     }
+  });
+
+  it('labels every report reason, hold and action the server can send, and nothing else', () => {
     expect(Object.keys(WALL_ACTION_LABELS).sort()).toEqual([...WALL_ACTIONS].sort());
+    expect(Object.keys(WALL_REASON_LABELS).sort()).toEqual([...WALL_REPORT_REASONS].sort());
+    expect(Object.keys(WALL_HOLD_LABELS).sort()).toEqual([...WALL_HOLD_REASONS].sort());
+  });
+
+  it('words the actions for any post, not only confessions, each as something an officer did', () => {
+    for (const [zh, en] of Object.values(WALL_ACTION_LABELS)) {
+      expect(zh).not.toContain('表白');
+      expect(en.toLowerCase()).not.toContain('confession');
+    }
+    // Every line an officer wrote reads 「…了…」; only the automatic hide, which nobody did, reads otherwise.
+    // 管理人员做的每一行都是「…了…」；只有没人操作的自动隐藏例外。
+    for (const [action, [zh]] of Object.entries(WALL_ACTION_LABELS)) {
+      if (action !== 'auto_hide') expect(zh).toContain('了');
+    }
+    expect(WALL_ACTION_LABELS.move_post).toEqual(['移动了帖子分类', 'Moved a post']);
+    // A held post may have been moved since, so the chip names the rule and not a category.
+    // 被扣下的帖子之后可能被移动过，因此这个标签只说明规则，不说分类。
+    expect(WALL_HOLD_LABELS.category).toEqual(['按分类审核', 'Category review']);
+    expect(WALL_REASON_LABELS.about_me).toEqual(['这是关于我，请删除', 'This is about me']);
   });
 
   it('shows a named member\'s title from their role, in the reader\'s language, and none for ordinary members', () => {

@@ -37,6 +37,7 @@ import {
   WallMinePage,
   WallNoticesPage,
   WallPage,
+  WallSearchPage,
   preloadLikelyPages,
 } from './pages';
 import { PageBoundary, PageFallback } from './RouteFallback';
@@ -131,6 +132,7 @@ function AppRoutes() {
             <Route path="/discover/wall/new" element={<WallComposerPage />} />
             <Route path="/discover/wall/mine" element={<WallMinePage />} />
             <Route path="/discover/wall/notices" element={<WallNoticesPage />} />
+            <Route path="/discover/wall/search" element={<WallSearchPage />} />
             <Route path="/discover/wall/:id" element={<WallDetailPage />} />
             {/* The timetable has its own header and no tab bar; /timetable/due is its 作业 tab. */}
             {/* 课表有自己的标题栏，没有标签栏；/timetable/due 是它的「作业」标签。 */}

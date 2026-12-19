@@ -16,6 +16,7 @@ import { formatDayTime } from '../ui/labels';
 import { useAdminConfirm } from '../ui/overlayGate';
 import { StatusBadge } from '../ui/StatusBadge';
 import { wallAbilities, wallLogReaders, wallManagers, wallRevealers, type WallTab } from './wallAccess';
+import { wallMoveLine } from './wallCard';
 import { liftWallMute, loadMoreWallLog, saveWallSettings, useWallLog, useWallMutes, useWallSettings } from './wallData';
 import { WALL_ACTION_LABELS } from './wallLabels';
 import { WallTabBar, usePersonTitle } from './wallParts';
@@ -56,7 +57,7 @@ export function MuteRow({ mute, busy, onLift }: { mute: WallMute; busy: boolean;
       <div className="min-w-0 flex-1">
         <p className="flex flex-wrap items-center gap-1.5">
           <StatusBadge tone="danger">{untilText(mute.until)}</StatusBadge>
-          <StatusBadge tone="brand">{mute.targetType === 'comment' ? tr('评论', 'Comment') : tr('表白', 'Confession')}</StatusBadge>
+          <StatusBadge tone="brand">{mute.targetType === 'comment' ? tr('评论', 'Comment') : tr('帖子', 'Post')}</StatusBadge>
         </p>
         <p className="mt-1.5 truncate text-[15px] text-wx-ink">「{mute.excerpt}」</p>
         <p className="mt-0.5 whitespace-pre-wrap text-[14px] leading-relaxed text-stone-700 [overflow-wrap:anywhere]">
@@ -100,7 +101,7 @@ export function WallMutesPanel({ tabs }: { tabs: readonly WallTab[] }) {
     if (lifting || !mute.canLift) return;
     const ok = await confirm({
       title: tr('解除这条禁言？', 'Lift this mute?'),
-      body: tr('作者会恢复发表白、评论和心动，除非还有其他禁言。', 'The author can post, comment and send hearts again, unless another mute still applies.'),
+      body: tr('作者会恢复发帖、评论和心动，除非还有其他禁言。', 'The author can post, comment and send hearts again, unless another mute still applies.'),
       confirmLabel: tr('解除', 'Lift'),
     });
     if (!ok) return;
@@ -120,7 +121,7 @@ export function WallMutesPanel({ tabs }: { tabs: readonly WallTab[] }) {
   if (!mutes) {
     body = query.error ? <LoadFailed error={query.error} onRetry={() => void query.refresh()} /> : <ListSkeleton rows={3} />;
   } else if (mutes.length === 0) {
-    body = <EmptyBlock title={tr('没有生效中的禁言', 'No active mutes')} hint={tr('在表白或评论上禁言作者后会出现在这里。', 'Mutes placed from a confession or a comment show up here.')} />;
+    body = <EmptyBlock title={tr('没有生效中的禁言', 'No active mutes')} hint={tr('在帖子或评论上禁言作者后会出现在这里。', 'Mutes placed from a post or a comment show up here.')} />;
   } else {
     body = (
       <AdminGroup>
@@ -132,13 +133,13 @@ export function WallMutesPanel({ tabs }: { tabs: readonly WallTab[] }) {
   }
 
   return (
-    <AdminScreen title={tr('表白墙', 'Confession wall')} back={back} top sub={<WallTabBar tabs={tabs} tab="mutes" />}>
+    <AdminScreen title={tr('表白墙', 'Campus wall')} back={back} top sub={<WallTabBar tabs={tabs} tab="mutes" />}>
       {mutes && query.error ? <LoadFailed error={query.error} onRetry={() => void query.refresh()} /> : null}
       {body}
       <Footnote>
         {tr(
-          '禁言只记录它来自哪条内容，不显示被禁言的人是谁。解除一条禁言只取消这一条。来自实名评论的禁言只能由职位高于评论者的管理人员解除；施加在你自己身上的禁言由其他管理人员解除。',
-          'A mute records only the item it came from, never who is muted. Lifting a mute removes that one only. A mute from a signed comment can be lifted only by an officer above its author, and a mute on you only by another officer.',
+          '禁言只记录它来自哪条内容，不显示被禁言的人是谁。解除一条禁言只取消这一条。来自实名帖子或实名评论的禁言只能由职位高于作者的管理人员解除；施加在你自己身上的禁言由其他管理人员解除。',
+          'A mute records only the item it came from, never who is muted. Lifting a mute removes that one only. A mute from a signed post or comment can be lifted only by an officer above its author, and a mute on you only by another officer.',
         )}
       </Footnote>
     </AdminScreen>
@@ -172,12 +173,18 @@ function useExcerptText(): (action: WallAction) => string | null {
   };
 }
 
-function LogRow({ action }: { action: WallAction }) {
+/**
+ * One line of 操作记录: who, what and when, the start of the content, where a move took the post (二手 · 出 →
+ * 失物 · 捡到), and the officer's reason.
+ * 「操作记录」中的一行：谁、做了什么、什么时候，内容的开头，移动把帖子从哪里移到哪里（「二手 · 出 → 失物 · 捡到」），以及管理人员填写的理由。
+ */
+export function LogRow({ action }: { action: WallAction }) {
   const tr = useTr();
   const excerptText = useExcerptText();
   const reveal = isRevealAction(action);
   const excerpt = excerptText(action);
   const reason = shownActionReason(action);
+  const moved = wallMoveLine(action);
   return (
     <div className={`relative px-4 py-3 [content-visibility:auto] [contain-intrinsic-size:auto_96px] ${reveal ? 'bg-red-50' : ''}`}>
       {reveal ? <span aria-hidden className="absolute inset-y-0 left-0 w-[3px] bg-red-600" /> : null}
@@ -190,9 +197,10 @@ function LogRow({ action }: { action: WallAction }) {
       </p>
       {excerpt ? (
         <p className="mt-1 truncate text-[14px] text-stone-700">
-          {action.targetType === 'comment' ? tr('评论：', 'Comment: ') : action.targetType === 'post' ? tr('表白：', 'Confession: ') : ''}「{excerpt}」
+          {action.targetType === 'comment' ? tr('评论：', 'Comment: ') : action.targetType === 'post' ? tr('帖子：', 'Post: ') : ''}「{excerpt}」
         </p>
       ) : null}
+      {moved ? <p className="mt-0.5 text-[14px] text-stone-700 [overflow-wrap:anywhere]">{tr(...moved)}</p> : null}
       {reason ? (
         <p className="mt-0.5 whitespace-pre-wrap text-[14px] leading-relaxed text-stone-600 [overflow-wrap:anywhere]">
           {tr('理由：', 'Reason: ')}
@@ -255,7 +263,7 @@ export function WallLogPanel({ tabs }: { tabs: readonly WallTab[] }) {
   if (!page) {
     body = query.error ? <LoadFailed error={query.error} onRetry={() => void query.refresh()} /> : <ListSkeleton rows={5} />;
   } else if (page.actions.length === 0) {
-    body = <EmptyBlock title={tr('还没有操作记录', 'Nothing in the log yet')} hint={tr('审核、隐藏、禁言和查看作者都会记录在这里。', 'Approvals, hides, mutes and reveals are all recorded here.')} />;
+    body = <EmptyBlock title={tr('还没有操作记录', 'Nothing in the log yet')} hint={tr('审核、隐藏、移动分类、禁言和查看作者都会记录在这里。', 'Approvals, hides, moves, mutes and reveals are all recorded here.')} />;
   } else {
     body = (
       <AdminGroup>
@@ -267,7 +275,7 @@ export function WallLogPanel({ tabs }: { tabs: readonly WallTab[] }) {
   }
 
   return (
-    <AdminScreen title={onlyLog ? tr('表白墙操作记录', 'Confession wall log') : tr('表白墙', 'Confession wall')} back={back} top sub={<WallTabBar tabs={tabs} tab="log" />}>
+    <AdminScreen title={onlyLog ? tr('表白墙操作记录', 'Campus wall log') : tr('表白墙', 'Campus wall')} back={back} top sub={<WallTabBar tabs={tabs} tab="log" />}>
       {onlyLog ? (
         <Footnote>
           {tr(
@@ -339,8 +347,8 @@ export function WallSettingsPanel({ tabs }: { tabs: readonly WallTab[] }) {
         footer={
           manage
             ? tr(
-                '开启后，每条表白都要等管理员通过才会上墙。含有联系方式的表白无论是否开启都需要审核。修改会写进操作记录。',
-                'When on, every confession waits for a moderator before it reaches the wall. Confessions with contact details always wait. Changes go into the action log.',
+                '开启后，每条帖子都要等管理员通过才会上墙。不开启时，含联系方式、链接或敏感词的帖子，需要看图的帖子，以及租房、捞人、避雷和活动仍然需要审核。修改会写进操作记录。',
+                'When on, every post waits for a moderator before it reaches the wall. When off, posts with contact details, links, flagged words or images to check, and housing, looking-for, warning and event posts still wait. Changes go into the action log.',
               )
             : tr(`只有${managers}可以修改这项设置。`, `Only these roles can change this: ${managers}.`)
         }
@@ -359,12 +367,22 @@ export function WallSettingsPanel({ tabs }: { tabs: readonly WallTab[] }) {
   }
 
   return (
-    <AdminScreen title={tr('表白墙', 'Confession wall')} back={back} top sub={<WallTabBar tabs={tabs} tab="settings" />}>
+    <AdminScreen title={tr('表白墙', 'Campus wall')} back={back} top sub={<WallTabBar tabs={tabs} tab="settings" />}>
       {control}
       <AdminGroup title={tr('关于匿名', 'About anonymity')}>
         <div className="space-y-2 px-4 py-3.5 text-[15px] leading-relaxed text-stone-700">
-          <p>{tr('表白一律匿名；评论由作者选择匿名或实名。管理员看不到匿名内容的作者，看到的和成员看到的一样。', 'Confessions are always anonymous; each comment is anonymous or signed, as its author chooses. Moderators never see who wrote anonymous content: they see what members see.')}</p>
-          <p>{tr('你自己写的内容和针对它的投诉不会出现在你的队列里。', 'Your own posts and comments, and reports about them, never reach your queue.')}</p>
+          <p>
+            {tr(
+              '帖子按分类匿名或实名：表白、树洞、求助和失物可以匿名，二手、搭子、租房和活动只能实名；评论由作者选择匿名或实名。管理员看不到匿名内容的作者，看到的和成员看到的一样。',
+              'Posts are anonymous or signed as their category allows: crushes, vents, questions and lost-and-found can be anonymous, while buy & sell, buddies, housing and events are signed. Each comment is anonymous or signed, as its author chooses. Moderators never see who wrote anonymous content: they see what members see.',
+            )}
+          </p>
+          <p>
+            {tr(
+              '所有管理员看到的队列都一样。你自己发的内容也会出现，但只能由其他管理员处理；职位不低于你的成员实名发表的内容，你只能通过、恢复或驳回投诉。',
+              'Every moderator sees the same queue. Your own posts and comments appear in it too, but only another moderator can act on them. On anything signed by a member at or above your level, you can only approve it, restore it or dismiss its reports.',
+            )}
+          </p>
           <p>{tr('禁言施加在内容的作者身上，不显示是谁，也不会告诉你两条内容是否出自同一人。', 'A mute goes on the author of an item without showing who, and never tells you whether two items share an author.')}</p>
           <p>
             {tr(

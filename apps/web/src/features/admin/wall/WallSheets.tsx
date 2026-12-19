@@ -24,20 +24,22 @@ import { wallLogReaders } from './wallAccess';
 import { noteRevealLogged } from './wallData';
 import { WALL_REASON_LABELS, muteDaysLabel } from './wallLabels';
 import { usePersonTitle } from './wallParts';
-import { itemTarget, reasonEntries } from './wallQueue';
+import { isSignedItem, itemTarget, reasonEntries } from './wallQueue';
 
 /**
- * The sheets of the 表白墙 section: a reason for 拒绝 or 隐藏, a mute with its length and reason, and 查看作者. Each is
- * a bottom sheet on phones and a centred dialog on desktop, like TypedConfirmSheet; back, Esc and a tap outside close
- * it (not while a request is on its way). A failed request keeps the sheet open with the server's reason.
- * 表白墙板块的弹出层：「拒绝」或「隐藏」的理由、带时长和理由的禁言，以及「查看作者」。与 TypedConfirmSheet 一样，手机上是底部弹出层，
- * 桌面上是居中的对话框；返回、Esc 和点按外部会关闭它（请求进行中时除外）。请求失败时弹出层保持打开，并显示服务器给出的原因。
+ * The sheets of the 表白墙 section: a reason for 拒绝 or 隐藏, a mute with its length and reason, and 查看作者
+ * (移到其他分类 is in WallMoveSheet.tsx, on the same frame). Each is a bottom sheet on phones and a centred dialog on
+ * desktop, like TypedConfirmSheet; back, Esc and a tap outside close it (not while a request is on its way). A failed
+ * request keeps the sheet open with the server's reason.
+ * 表白墙板块的弹出层：「拒绝」或「隐藏」的理由、带时长和理由的禁言，以及「查看作者」（「移到其他分类」在 WallMoveSheet.tsx 中，使用同一个框架）。
+ * 与 TypedConfirmSheet 一样，手机上是底部弹出层，桌面上是居中的对话框；返回、Esc 和点按外部会关闭它（请求进行中时除外）。请求失败时弹出层保持打开，
+ * 并显示服务器给出的原因。
  */
 
 const FIELD =
   'w-full resize-none rounded-lg border border-stone-300 bg-white px-3 py-2.5 text-[16px] leading-relaxed text-stone-900 caret-brand-700 outline-none focus:border-brand-800 focus:ring-2 focus:ring-brand-100';
 
-function WallSheet({ title, busy, onClose, children, footer }: { title: string; busy: boolean; onClose: () => void; children: ReactNode; footer: ReactNode }) {
+export function WallSheet({ title, busy, onClose, children, footer }: { title: string; busy: boolean; onClose: () => void; children: ReactNode; footer: ReactNode }) {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
@@ -103,7 +105,7 @@ function WallSheet({ title, busy, onClose, children, footer }: { title: string; 
 
 /** A text field with its code-point counter, counted as the server counts. */
 /** 带码点计数的文本框，按服务器的方式计数。 */
-function ReasonField({ value, onChange, label, placeholder, max }: { value: string; onChange: (next: string) => void; label: string; placeholder?: string; max: number }) {
+export function ReasonField({ value, onChange, label, placeholder, max }: { value: string; onChange: (next: string) => void; label: string; placeholder?: string; max: number }) {
   const tr = useTr();
   const counterId = useId();
   const length = wallTextLength(value.trim());
@@ -126,12 +128,19 @@ function ReasonField({ value, onChange, label, placeholder, max }: { value: stri
   );
 }
 
-/** Quick reasons a moderator taps instead of typing: the report reasons, most reported first. */
-/** 管理员可以直接点选的快捷理由：投诉原因，被投诉最多的在前。 */
-function quickReasons(item: WallQueueItem): WallReportReason[] {
+/**
+ * Report reasons the author reads as given when they come back as a hide or reject reason. 这是关于我 is left out: it
+ * would tell the author that the person written about complained. 其他 says nothing.
+ * 作为隐藏或拒绝理由时作者会原样看到的投诉原因。不包括「这是关于我」：它会让作者知道是被写到的人投诉的。「其他」没有任何信息，也不包括。
+ */
+const QUICK_REASONS: readonly WallReportReason[] = ['privacy', 'harassment', 'sexual', 'threat', 'scam', 'cheating', 'spam', 'rumour'];
+
+/** Quick reasons a moderator taps instead of typing: the item's report reasons first, then a few common ones. */
+/** 管理员可以直接点选的快捷理由：先是这一条的投诉原因，再是几个常用原因。 */
+export function quickReasons(item: Pick<WallQueueItem, 'reports'>): WallReportReason[] {
   const reported = item.reports ? reasonEntries(item.reports).map(([reason]) => reason) : [];
-  const rest: WallReportReason[] = ['harassment', 'privacy', 'sexual', 'spam'];
-  return [...reported.filter((reason) => reason !== 'other'), ...rest.filter((reason) => !reported.includes(reason))];
+  const rest: WallReportReason[] = ['harassment', 'privacy', 'scam', 'spam'];
+  return [...reported.filter((reason) => QUICK_REASONS.includes(reason)), ...rest.filter((reason) => !reported.includes(reason))];
 }
 
 export interface WallReasonSheetProps {
@@ -143,9 +152,9 @@ export interface WallReasonSheetProps {
 }
 
 /**
- * 拒绝 or 隐藏 with an optional reason the author reads in 我的表白 (without learning who decided). Quick reasons fill
+ * 拒绝 or 隐藏 with an optional reason the author reads in 我的帖子 (without learning who decided). Quick reasons fill
  * the field from the report reasons.
- * 「拒绝」或「隐藏」，可填写理由，作者会在「我的表白」中看到（但不会知道是谁处理的）。快捷理由取自投诉原因。
+ * 「拒绝」或「隐藏」，可填写理由，作者会在「我的帖子」中看到（但不会知道是谁处理的）。快捷理由取自投诉原因。
  */
 export function WallReasonSheet({ item, mode, busy, onConfirm, onClose }: WallReasonSheetProps) {
   const tr = useTr();
@@ -154,7 +163,7 @@ export function WallReasonSheet({ item, mode, busy, onConfirm, onClose }: WallRe
   const tooLong = length > WALL_MODERATION_REASON_MAX;
   const isComment = item.targetType === 'comment';
   const title =
-    mode === 'reject' ? tr('拒绝这条表白', 'Reject this confession') : isComment ? tr('隐藏这条评论', 'Hide this comment') : tr('隐藏这条表白', 'Hide this confession');
+    mode === 'reject' ? tr('拒绝这条帖子', 'Reject this post') : isComment ? tr('隐藏这条评论', 'Hide this comment') : tr('隐藏这条帖子', 'Hide this post');
 
   return (
     <WallSheet
@@ -250,19 +259,20 @@ export function WallMuteSheet({ item, busy, onConfirm, onClose }: WallMuteSheetP
       }
     >
       <p className="mt-2 text-[14px] leading-relaxed text-stone-600">
-        {item.targetType === 'comment' && item.comment?.voice.kind === 'signed'
+        {isSignedItem(item)
           ? tr(
-              '禁言期间，这条评论的作者不能发表白、评论或心动。作者会收到通知，看到时长和原因。',
-              'While muted, the author of this comment cannot post, comment or send hearts. They are told the length and the reason.',
+              '禁言期间，作者不能发帖、评论或心动。作者会收到通知，看到时长和原因。',
+              'While muted, the author cannot post, comment or send hearts. They are told the length and the reason.',
             )
           : tr(
-              '禁言施加在写这条内容的人身上，你不会看到是谁。禁言期间对方不能发表白、评论或心动，并会收到通知，看到时长和原因。',
+              '禁言施加在写这条内容的人身上，你不会看到是谁。禁言期间对方不能发帖、评论或心动，并会收到通知，看到时长和原因。',
               'The mute goes on whoever wrote this, and you never see who that is. While muted they cannot post, comment or send hearts, and they are told the length and the reason.',
             )}
       </p>
       <p className="mt-3 text-[13px] font-medium text-stone-600">{tr('时长', 'Length')}</p>
       <div className="-mx-4 mt-1 lg:-mx-6">
         <FilterChips<MuteChoice>
+          inset="px-4 lg:px-6"
           label={tr('禁言时长', 'Mute length')}
           value={choice}
           onChange={setChoice}
@@ -297,10 +307,10 @@ export function RevealedMember({ member }: { member: WallPerson }) {
 
 /**
  * What the reveal sheet says when the server refuses: wall_reveal_reason, wall_reveal_limit, wall_reveal_signed (the
- * item is a signed comment, whose author is already shown) or anything else. It goes through errorMessage(), whose
+ * item is a signed post or comment, whose author is already shown) or anything else. It goes through errorMessage(), whose
  * English for wall refusals lives in shared/api/errors/wall.ts; should the server's wording have no entry there, the
  * English of its code is used, so an English reader never gets the Chinese. The refusal names nobody.
- * 查看作者被服务器拒绝时弹出层显示的文字：wall_reveal_reason、wall_reveal_limit、wall_reveal_signed（这是实名评论，作者已经显示）
+ * 查看作者被服务器拒绝时弹出层显示的文字：wall_reveal_reason、wall_reveal_limit、wall_reveal_signed（这是实名帖子或实名评论，作者已经显示）
  * 或其他任何拒绝。它经由 errorMessage() 翻译，表白墙拒绝提示的英文在 shared/api/errors/wall.ts 中；如果服务器的措辞在那里没有对应，
  * 就使用错误代码的英文，英文用户因此不会看到中文。拒绝提示不会说出任何人。
  */
