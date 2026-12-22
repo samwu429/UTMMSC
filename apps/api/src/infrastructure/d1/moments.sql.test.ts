@@ -537,7 +537,9 @@ describe.skipIf(!sqlite)('moments on real SQLite', () => {
       expect(d1.statements).toHaveLength(4);
       const plan = d1.explain(d1.statements[0]!).join('\n');
       expect(plan).toMatch(/posts_page/);
-      expect(plan).not.toMatch(/TEMP B-TREE FOR ORDER BY/);
+      // Only the outer walk must be unsorted: the friend list's UNION may sort its few ids, as it does on D1.
+      // 只要求外层遍历不排序：好友列表的 UNION 可以对少量 id 排序，D1 上就是这样。
+      expect(d1.explainOuter(d1.statements[0]!).join('\n')).not.toMatch(/TEMP B-TREE FOR ORDER BY/);
       expect(d1.explain(d1.statements[1]!).join('\n')).toMatch(/post_media_post/);
       expect(d1.explain(d1.statements[3]!).join('\n')).toMatch(/post_comments_post/);
     });

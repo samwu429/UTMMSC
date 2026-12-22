@@ -94,6 +94,12 @@ export interface SqliteD1 {
   /** The detail lines of EXPLAIN QUERY PLAN for a statement, such as one taken from `statements`. */
   /** 一条语句（例如取自 `statements`）的 EXPLAIN QUERY PLAN 明细行。 */
   explain(statement: RecordedStatement): string[];
+  /**
+   * The same lines for the outer query alone (parent 0), without its subqueries. Newer SQLite merges a UNION inside a
+   * CTE through a sort of its own, which says nothing about how the outer rows are ordered.
+   * 只取外层查询自身的明细行（parent 为 0），不含子查询。较新的 SQLite 会为 CTE 里的 UNION 单独排序后合并，这与外层行的排序方式无关。
+   */
+  explainOuter(statement: RecordedStatement): string[];
   close(): void;
 }
 
@@ -278,6 +284,12 @@ export function createSqliteD1(options: { migrate?: boolean } = {}): SqliteD1 {
       raw
         .prepare(`EXPLAIN QUERY PLAN ${sql}`)
         .all(...params.map(toSqlite))
+        .map((row) => String(row.detail)),
+    explainOuter: ({ sql, params }) =>
+      raw
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(...params.map(toSqlite))
+        .filter((row) => Number(row.parent) === 0)
         .map((row) => String(row.detail)),
     close: () => raw.close(),
   };
