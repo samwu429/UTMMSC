@@ -143,6 +143,10 @@ id 是表情网址的最后一段，去掉 `.gif` / `.png` / `.webp` / `.jpeg` �
 Apply the D1 migration first, then deploy the Worker (it ships the Durable Object), then the web build:
 先执行 D1 迁移，再部署 Worker（Durable Object 随之一起部署），最后部署网页：
 
+A push to `main` that passes the checks does all three in this order (see "Automatic deployment" in the root README).
+The commands below are for deploying by hand.
+推送到 `main` 且检查通过后，会按这个顺序自动完成这三步（见根目录 README 的 Automatic deployment 一节）。下面的命令用于手动部署。
+
 ```bash
 npm run migrate:remote
 npm run deploy

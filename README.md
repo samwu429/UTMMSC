@@ -40,9 +40,31 @@ Create `apps/api/.dev.vars` (ignored by git) with the keys listed in `apps/api/.
 ## Deployment
 
 - Member network and the front door: `npm run deploy:site` after `npx wrangler login`. This builds `apps/web` and publishes it with the `utmmsc.com` Worker. `/UTMMSC/` is the member network. Do not attach the member app to the apex. Every other path goes to the public website through the `WEB` service binding, so deploy `msc-web` from the MSC-WEB repository first. In local development, where the binding is absent, the apex shows the holding page.
-- Pushing to `main` checks the code. It does not publish the site. Publish with `npm run deploy:site`.
+- Pushing to `main` checks the code and, when the checks pass, deploys the database migrations, the API and the site. See [Automatic deployment](#automatic-deployment). The commands below still work by hand.
 - API: `npm run deploy:api` after `npx wrangler login`. Secrets are set with `npx wrangler secret put <NAME>` inside `apps/api`. The Worker runs at `https://utmmsc-api.utmmsc.workers.dev`.
 - Files: the R2 bucket `utmmsc-files` is bound as `FILES`. Chat images and the file library are stored there.
+
+## Automatic deployment
+
+`.github/workflows/ci.yml` runs on every push and pull request: typecheck, lint and tests. When a push to `main` passes them, the `deploy` job puts it live in this order:
+
+1. `npm run migrate:remote` in `apps/api` applies any new D1 migration.
+2. `npm run deploy:api` deploys the API Worker.
+3. `npm run deploy:site` builds `apps/web` and deploys the site Worker.
+
+Deploys run one at a time, in push order. Pull requests and other branches are checked but never deployed. To deploy `main` again by hand, open Actions > Check and deploy > Run workflow.
+
+The job reads two settings from Settings > Secrets and variables > Actions:
+
+- Variable `CLOUDFLARE_ACCOUNT_ID`: the Cloudflare account ID.
+- Secret `CLOUDFLARE_API_TOKEN`: create it at dash.cloudflare.com > My Profile > API Tokens > Create Token, from the "Edit Cloudflare Workers" template. Add the permission Account > D1 > Edit. Under Account Resources choose the club's account, and under Zone Resources choose the zone `utmmsc.com`.
+
+Before pushing to `main`:
+
+- A new migration goes live with the push and runs once. Never edit a migration that has been applied; add a new one.
+- A migration that needs a step after the API deploy (like 0022 for 表白墙 v2 in `apps/api/README.md`) still needs that step by hand.
+- Worker secrets (`npx wrangler secret put`) live in Cloudflare. A deploy does not change them.
+- The Android app is not built here. It is signed with a keystore that is not in the repository.
 
 ## Scripts
 
